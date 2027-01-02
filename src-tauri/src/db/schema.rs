@@ -8,6 +8,8 @@ pub(crate) const CURRENT_SCHEMA_VERSION: i32 = 53;
 pub(super) mod baseline;
 #[cfg(test)]
 mod baseline_tests;
+#[cfg(test)]
+pub(super) mod historical_fixture;
 mod history;
 mod retired;
 

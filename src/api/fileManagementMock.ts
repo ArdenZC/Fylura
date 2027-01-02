@@ -198,7 +198,7 @@ export function managementMock(command: string, request: any, resolve: (ref: Ent
   if (command === "file_workspace_basket_page") {
     const entries = [...basket.values()];
     const offset = Math.max(0, Number(request.offset) || 0); const limit = Math.max(1, Math.min(100, Number(request.limit) || 40));
-    return { entries: entries.slice(offset, offset + limit).map((entry) => ({ ...entry })), total: entries.length };
+    return { entries: entries.slice(offset, offset + limit).map((entry) => ({ ...entry })), total: entries.length, membershipRevision: offset ? null : JSON.stringify(entries.map((entry) => entry.id)) };
   }
   if (command === "file_workspace_basket_add") {
     let added = 0;

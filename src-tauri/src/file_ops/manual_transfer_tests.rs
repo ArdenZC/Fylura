@@ -658,6 +658,88 @@ fn fl42_copy_undo_refuses_to_remove_a_modified_destination() {
 }
 
 #[test]
+fn copy_undo_restart_requires_the_complete_linked_trash_batch() {
+    for missing_child in [true, false] {
+        let action = TransferAction::Copy;
+        let f = Fixture::new();
+        let runtime = runtime(&f);
+        let id = capture(&runtime, &f)[0].id.clone();
+        let destination = f.root.join("copy-undo-destination");
+        fs::create_dir(&destination).unwrap();
+        let plan = preview(&runtime, vec![id], &destination, action, vec![], vec![]);
+        let result = execute_moves_with_persistence(
+            &f.db,
+            runtime
+                .take_transfer(TransferExecuteRequest {
+                    preview_id: plan.id,
+                    confirmed: true,
+                })
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(result.logs[0].status, "success");
+        assert!(result.logs[0].can_restore);
+        let copied_target = PathBuf::from(&result.logs[0].path_after);
+        assert_eq!(fs::read(&copied_target).unwrap(), b"owned fixture");
+        assert_eq!(fs::read(&f.source).unwrap(), b"owned fixture");
+
+        let app_data = f.root.join("app-data");
+        fs::create_dir(&app_data).unwrap();
+        let parent = result.logs[0].id.clone();
+        set_operation_test_fault(Some(
+            OperationTestFaultPoint::AfterRestoreTargetCommittedBeforeFinalPersist,
+        ));
+        let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = restore_moves_with_persistence_with_app_data(
+                &f.db,
+                RestoreMovesRequest { logs: result.logs },
+                Arc::new(AtomicBool::new(false)),
+                &NoopOperationProgressEmitter,
+                Some(app_data),
+            );
+        }));
+        set_operation_test_fault(None);
+        assert!(interrupted.is_err());
+        let pending =
+            f.db.get_operation_logs(None)
+                .unwrap()
+                .into_iter()
+                .find(|log| log.id == parent)
+                .unwrap();
+        let batch_id = copy_undo_batch_id(&pending).unwrap();
+        let batch = f.db.get_operation_batch(&batch_id).unwrap().unwrap();
+        verify_copy_undo_child(&pending, &batch).unwrap();
+        if missing_child {
+            f.db.journal_conn()
+                .unwrap()
+                .execute(
+                    "UPDATE operation_batches SET is_complete=0 WHERE id=?1",
+                    [&batch_id],
+                )
+                .unwrap();
+        }
+        assert_eq!(reconcile_pending_operation_journal(&f.db).unwrap(), 1);
+        let restored =
+            f.db.get_operation_logs(None)
+                .unwrap()
+                .into_iter()
+                .find(|log| log.id == parent)
+                .unwrap();
+        assert_eq!(
+            restored.restore_status,
+            if missing_child {
+                "manual_review"
+            } else {
+                "restored"
+            }
+        );
+        assert!(Path::new(&batch.logs[0].path_after).exists());
+        assert_eq!(fs::read(&f.source).unwrap(), b"owned fixture");
+        runtime.dispose();
+    }
+}
+
+#[test]
 fn fl42_copy_and_duplicate_undo_removes_only_the_new_target() {
     for action in [TransferAction::Copy, TransferAction::Duplicate] {
         let f = Fixture::new();
@@ -2993,6 +3075,110 @@ pub(super) fn capture_named(
 
 fn fixture_file_hash(path: &Path) -> blake3::Hash {
     blake3::hash(&fs::read(path).unwrap())
+}
+
+#[test]
+fn interrupted_system_trash_needs_a_persisted_handoff_and_absent_source() {
+    for (committed, reappeared) in [(true, true), (true, false), (false, false)] {
+        let mut f = Fixture::unindexed();
+        let request = ExecuteMovesRequest {
+            operations: vec![OperationPreviewRequest {
+                id: "shell-reopen".into(),
+                file_id: f.id.clone(),
+                operation_type: "move_to_system_trash".into(),
+                source_path: normalize_path(&f.source),
+                target_path: "System Trash".into(),
+                old_name: "original.txt".into(),
+                new_name: "original.txt".into(),
+                is_executable: Some(true),
+            }],
+        };
+        persist_pending_operation_journal(&f.db, &request, "shell-reopen", "1").unwrap();
+        // Exercise journal recovery without touching the user's actual trash.
+        let retained = f.root.join("retained.txt");
+        fs::rename(&f.source, &retained).unwrap();
+        if committed {
+            let mut log = f.db.get_pending_operation_logs().unwrap().remove(0);
+            log.operation_phase = "target_committed".into();
+            f.db.update_operation_phase(&log).unwrap();
+        }
+        if reappeared {
+            fs::rename(&retained, &f.source).unwrap();
+        }
+        drop(f.db);
+        f.db = Database::open(f.root.join("fixture.sqlite3")).unwrap();
+        assert_eq!(reconcile_pending_operation_journal(&f.db).unwrap(), 1);
+        assert_eq!(reconcile_pending_operation_journal(&f.db).unwrap(), 0);
+        let log = f.db.get_operation_logs(Some(1)).unwrap().remove(0);
+        if committed && !reappeared {
+            assert_eq!(log.status, "success");
+            assert_eq!(log.restore_status, "unavailable");
+        } else {
+            assert_eq!(log.status, "manual_review");
+            assert_eq!(log.restore_status, "manual_review");
+            assert_ne!(log.operation_phase, "rolled_back");
+        }
+        assert!(!log.can_undo && !log.can_restore);
+        assert_eq!(
+            fs::read(if reappeared { &f.source } else { &retained }).unwrap(),
+            b"owned fixture"
+        );
+        f.finish();
+    }
+}
+
+#[test]
+fn interrupted_create_path_write_keeps_the_committed_file_or_folder_for_review() {
+    for action in [TransferAction::CreateFile, TransferAction::CreateDirectory] {
+        let f = Fixture::new();
+        let runtime = runtime(&f);
+        let target = f.root.join("new-entry");
+        let directory = matches!(action, TransferAction::CreateDirectory);
+        let plan = runtime
+            .preview_transfer(TransferPreviewRequest {
+                destination_browse: None,
+                ticket_ids: vec![],
+                action,
+                destination_directory: normalize_path(&f.root),
+                destination_entry: None,
+                new_name: Some("new-entry".into()),
+                new_names: Default::default(),
+                keep_both: vec![],
+                overwrite: vec![],
+                skip: vec![],
+            })
+            .unwrap();
+        let request = runtime
+            .take_transfer(TransferExecuteRequest {
+                preview_id: plan.id,
+                confirmed: true,
+            })
+            .unwrap();
+        rusqlite::Connection::open(f.root.join("fixture.sqlite3"))
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER reject_created_path BEFORE UPDATE OF path_before ON operation_logs
+             WHEN NEW.status='pending'
+             BEGIN SELECT RAISE(ABORT, 'injected path persistence failure'); END;",
+            )
+            .unwrap();
+        let result = execute_moves_with_persistence(&f.db, request).unwrap();
+        assert_eq!(result.logs[0].status, "manual_review");
+        assert!(if directory {
+            target.is_dir()
+        } else {
+            target.is_file()
+        });
+        let log = f.db.get_operation_logs(Some(1)).unwrap().remove(0);
+        assert_eq!(log.operation_phase, "target_committed");
+        assert_eq!(log.status, "manual_review");
+        assert!(!log.can_undo && !log.can_restore);
+        assert!(log.source_claim_path.is_none());
+        assert_eq!(reconcile_pending_operation_journal(&f.db).unwrap(), 0);
+        runtime.dispose();
+        drop(runtime);
+        f.finish();
+    }
 }
 
 #[test]

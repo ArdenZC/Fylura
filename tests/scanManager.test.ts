@@ -7,7 +7,10 @@ import {
   isCurrentDedupeEvent,
   scanStatusForBackendStatus
 } from "../src/store/useScanManagerStore";
-import type { ManagedScanEvent } from "../src/api/tauriApi";
+import { managedStart } from "./managedScanFixture";
+import * as managed from "../src/store/managedScope";
+import { useScanManagerStore } from "../src/store/useScanManagerStore";
+import { tauriApi, type ManagedScanEvent, type ManagedScanStartDto } from "../src/api/tauriApi";
 
 describe("scan manager progress callbacks", () => {
   it("accepts dedupe events only for the current parent scan and dedupe job", () => {
@@ -102,22 +105,33 @@ describe("scan manager progress callbacks", () => {
     expect(projection).toContain('session.phase === "completed"');
   });
 
-  it("updates scope and refreshes once from scanPaths after all roots finish", () => {
-    const storeSource = readFileSync(
-      resolve("src/store/useScanManagerStore.ts"),
-      "utf8"
-    );
-    const scanPaths = storeSource.slice(
-      storeSource.indexOf("scanPaths: async"),
-      storeSource.indexOf("handleScan: async")
-    );
-
-    expect(scanPaths).toContain("useManagedScope.getState().setCurrentScanScope(completedScanRoots, session.id)");
-    expect(scanPaths).toContain("refreshManagedViews()");
-    expect(scanPaths.indexOf("useManagedScope.getState().setCurrentScanScope(completedScanRoots, session.id"))
-      .toBeGreaterThan(scanPaths.indexOf("waitForManagedSession"));
-    expect(scanPaths.indexOf("refreshManagedViews()"))
-      .toBeGreaterThan(scanPaths.indexOf("for (const path of scanRoots)"));
+  it("updates scope and refreshes once after the admitted session finishes", async () => {
+    vi.useFakeTimers();
+    const store = useScanManagerStore.getState();
+    try {
+      vi.spyOn(store, "initializeScanListeners").mockResolvedValue(undefined);
+      const admit = vi.spyOn(tauriApi, "startManagedScan").mockResolvedValue(managedStart("running"));
+      const setScope = vi.spyOn(managed.useManagedScope.getState(), "setCurrentScanScope").mockImplementation(() => {});
+      const refresh = vi.spyOn(managed, "refreshManagedViews").mockResolvedValue(undefined);
+      let complete!: (snapshot: ManagedScanStartDto) => void;
+      const pending = new Promise<ManagedScanStartDto>(resolve => { complete = resolve; });
+      const get = vi.spyOn(tauriApi, "getManagedScanSnapshot").mockReturnValue(pending);
+      const scan = store.scanPaths(["F:/hardening"]);
+      await vi.advanceTimersByTimeAsync(250);
+      expect(admit).toHaveBeenCalledTimes(1);
+      expect(get).toHaveBeenCalledExactlyOnceWith("background-session-1");
+      expect(setScope).not.toHaveBeenCalled();
+      expect(refresh).not.toHaveBeenCalled();
+      complete(managedStart("completed"));
+      await scan;
+      expect(setScope).toHaveBeenCalledExactlyOnceWith(["F:/hardening"], "background-session-1");
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(setScope).toHaveBeenCalledBefore(refresh);
+    } finally {
+      store.reset();
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    }
   });
 
   it("stops a batch scan before starting the next root when cancellation is requested", () => {

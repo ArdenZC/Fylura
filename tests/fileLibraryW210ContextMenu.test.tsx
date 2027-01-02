@@ -13,6 +13,7 @@ import { useBrowseContextMenu } from "../src/views/fileLibrary/browse/useBrowseC
 import type { LibrarySourceOwner } from "../src/views/fileLibrary/library/librarySourceOwner";
 import { FileLibraryContextMenu } from "../src/views/fileLibrary/library/LibraryContextMenu";
 import { useLibraryContextMenu } from "../src/views/fileLibrary/library/useLibraryContextMenu";
+import { PaneContext, type PaneContextValue } from "../src/views/fileLibrary/workbench/PaneContext";
 import {
   createBrowseInteractionProjection,
   createLibraryInteractionProjection
@@ -195,6 +196,23 @@ const allMatchingSelection = {
 } as LibrarySelectionV1;
 
 describe("W2-10 context-menu target and dismissal behavior", () => {
+  it("exposes a logical grid row count only once the source has published a total", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const entries = [adaptBrowseEntry(browseEntry("one"))];
+    const files = [librarySummary("one")];
+    const collection = { source: "browse", provenance: { completion: "complete", knownCount: 1 } };
+    for (const [projection, expected] of [
+      [createBrowseInteractionProjection(browseSource(entries, { hasMore: true, collection })), null],
+      [createBrowseInteractionProjection(browseSource(entries, { collection })), "1"],
+      [createLibraryInteractionProjection(librarySource(files, { totalCount: null })), null],
+      [createLibraryInteractionProjection(librarySource(files)), "1"]
+    ] as const) {
+      const grid = await mountSurface("grid", projection, vi.fn());
+      expect(grid.getAttribute("aria-rowcount")).toBe(expected);
+      unmount();
+    }
+  });
+
   it("fails closed for Library and Browse with no logical focus or selected loaded entry", async () => {
     for (const kind of ["list", "grid"] as const) {
       const libraryFiles = [librarySummary("library-1"), librarySummary("library-2")];
@@ -270,6 +288,34 @@ describe("W2-10 context-menu target and dismissal behavior", () => {
       expect(browseOpen).toHaveBeenCalledWith(expect.objectContaining({ entryRef: expect.objectContaining({ entryId: "browse-2" }) }), 1);
       unmount();
     }
+  });
+
+  it.each(["list", "grid"] as const)("anchors the keyboard menu to the current pane's %s entry", async (kind) => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const source = librarySource([librarySummary("file-1")], { focusedId: "file-1" });
+    function Harness() {
+      const menu = useLibraryContextMenu({ source, restoreFocus: vi.fn() });
+      return <div data-library-source-owner="query-v2">
+        {kind === "list"
+          ? <div data-shared-file-list-source="library"><div id="pane2-library-row-file-1" data-library-row="file-1" /></div>
+          : <div data-shared-file-grid-source="library"><div id="pane2-library-grid-cell-file-1" data-library-grid-row="file-1" /></div>}
+        <button onClick={menu.openFocusedContextMenu}>Open</button>
+        <output>{menu.contextMenu?.x},{menu.contextMenu?.y}</output>
+      </div>;
+    }
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    const otherPane = document.createElement("div");
+    otherPane.innerHTML = '<div data-library-source-owner="query-v2"><div data-shared-file-list-source="library"><div id="library-row-file-1" data-library-row="file-1"></div></div></div>';
+    document.body.prepend(otherPane);
+    const pane = { id: "pane2", focused: true, rootRef: { current: container } } as PaneContextValue;
+    await act(async () => root!.render(<PaneContext.Provider value={pane}><Harness /></PaneContext.Provider>));
+    const row = container.querySelector<HTMLElement>('[data-library-row], [data-library-grid-row]')!;
+    vi.spyOn(row, "getBoundingClientRect").mockReturnValue(new DOMRect(115, 73, 240, 30));
+    await act(async () => container!.querySelector("button")!.click());
+    expect(container.querySelector("output")?.textContent).toBe("115,103");
+    expect(source.setExplicitSelection).not.toHaveBeenCalled();
   });
 
   it("opens focused keyboard targets without mutating Library or Browse selection", async () => {
@@ -368,6 +414,48 @@ describe("W2-10 context-menu target and dismissal behavior", () => {
       await Promise.resolve();
     });
     expect(restoreFocus).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])("returns focus once on Escape before the exit and leaves the next focus intact (reduced %s)", async (reduced) => {
+    const source = librarySource([librarySummary("file-1")], { focusedId: "file-1" });
+    const restoreFocus = vi.fn((target: HTMLElement | null) => target?.focus());
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.useFakeTimers();
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => frames.push(callback));
+    vi.stubGlobal("matchMedia", () => ({ matches: reduced }));
+    function Harness() {
+      const menu = useLibraryContextMenu({ source, restoreFocus });
+      return (
+        <div data-library-source-owner="query-v2">
+          <div data-shared-file-grid-source="library" tabIndex={0} />
+          <button onClick={menu.openFocusedContextMenu}>Open</button>
+          {menu.contextMenu && <button data-dismiss onClick={() => menu.closeContextMenu("escape")}>Dismiss</button>}
+          <input />
+        </div>
+      );
+    }
+    try {
+      container = document.createElement("div");
+      document.body.append(container);
+      root = createRoot(container);
+      await act(async () => root!.render(createElement(Harness)));
+      const grid = container.querySelector<HTMLElement>("[data-shared-file-grid-source]")!;
+      grid.focus();
+      await act(async () => container!.querySelector("button")!.click());
+      const dismiss = container.querySelector<HTMLButtonElement>("[data-dismiss]")!;
+      dismiss.focus();
+      await act(async () => dismiss.click());
+      expect(document.activeElement).toBe(grid);
+      const search = container.querySelector("input")!;
+      search.focus();
+      await act(async () => vi.advanceTimersByTimeAsync(150));
+      for (const callback of frames) callback(0);
+      expect(document.activeElement).toBe(search);
+      expect(restoreFocus).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("does not steal focus from Search after outside-pointer dismissal", async () => {

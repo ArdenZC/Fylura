@@ -5,8 +5,8 @@ use super::{
 use crate::global_index::models::{
     normalize_path, GlobalEntryInput, MACOS_FILE_ATTRIBUTE_CLOUD_NOT_LOCAL,
     MACOS_FILE_ATTRIBUTE_CONTENT_DOWNLOADING, MACOS_FILE_ATTRIBUTE_CONTENT_UNKNOWN,
-    MACOS_FILE_ATTRIBUTE_FILE_PROVIDER, MACOS_FILE_ATTRIBUTE_ICLOUD, MACOS_FILE_ATTRIBUTE_PACKAGE,
-    PROVIDER_MACOS_SPOTLIGHT,
+    MACOS_FILE_ATTRIBUTE_FILE_PROVIDER, MACOS_FILE_ATTRIBUTE_HARD_LINK,
+    MACOS_FILE_ATTRIBUTE_ICLOUD, MACOS_FILE_ATTRIBUTE_PACKAGE, PROVIDER_MACOS_SPOTLIGHT,
 };
 use crate::global_index::wake::{GlobalIndexWakeReason, GlobalIndexWakeSlot};
 use crate::platform::macos::run_loop::{LifecycleRunLoop, NativeRunLoopStopSignal};
@@ -37,6 +37,7 @@ pub(super) struct SpotlightWatcherHandle {
     stopped: Arc<AtomicBool>,
     stop_signal: Arc<NativeRunLoopStopSignal>,
     thread: Option<JoinHandle<()>>,
+    pub(super) starting: Option<std::sync::mpsc::Receiver<()>>,
 }
 
 impl SpotlightWatcherHandle {
@@ -304,6 +305,7 @@ pub fn spawn_update_watcher(
 ) -> Result<SpotlightWatcherHandle, String> {
     let stop_signal = Arc::new(NativeRunLoopStopSignal::default());
     let stop_signal_for_thread = stop_signal.clone();
+    let (ready, starting) = std::sync::mpsc::sync_channel(1);
     let stopped_for_handle = stopped.clone();
     let thread = thread::Builder::new()
         .name("fylura-macos-spotlight".to_string())
@@ -317,7 +319,7 @@ pub fn spawn_update_watcher(
                         &known_entries,
                         &stopped,
                         &wake,
-                        &stop_signal_for_thread,
+                        (&stop_signal_for_thread, &ready),
                     )
                 })
             }));
@@ -332,6 +334,7 @@ pub fn spawn_update_watcher(
         })
         .map_err(|error| format!("macos_spotlight_thread_start_failed: {error}"))?;
     Ok(SpotlightWatcherHandle {
+        starting: Some(starting),
         stopped: stopped_for_handle,
         stop_signal,
         thread: Some(thread),
@@ -345,7 +348,7 @@ fn run_update_watcher(
     known_entries: &Arc<Mutex<KnownEntries>>,
     stopped: &AtomicBool,
     wake: &Arc<GlobalIndexWakeSlot>,
-    stop_signal: &NativeRunLoopStopSignal,
+    (stop_signal, ready): (&NativeRunLoopStopSignal, &std::sync::mpsc::SyncSender<()>),
 ) {
     super::trace_native_qa_phase("spotlight.realtime.query_create", "begin");
     let query = match new_scoped_query(source_root) {
@@ -458,9 +461,12 @@ fn run_update_watcher(
         }
     };
     stop_signal.install(lifecycle.stop_action());
-    if !stopped.load(Ordering::Acquire) {
+    if !stopped.load(Ordering::Acquire) && ready.send(()).is_ok() {
         super::trace_native_qa_phase("spotlight.realtime.run_loop", "begin");
         lifecycle.run();
+        if !stopped.load(Ordering::Acquire) {
+            super::record_async_watcher_error(pending, wake, "macos_spotlight_run_loop_exited");
+        }
         super::trace_native_qa_phase("spotlight.realtime.run_loop", "end");
     }
     stop_signal.clear();
@@ -608,7 +614,22 @@ fn collect_update_items(
             ) {
                 Some(input) => {
                     match classify_spotlight_update(removed, has_path_identity(&input)) {
-                        SpotlightUpdateAction::Upsert => entries.push(input),
+                        SpotlightUpdateAction::Upsert => {
+                            let previous = known_entries
+                                .lock()
+                                .ok()
+                                .and_then(|known| known.current_entry_id_for_path(&input.path));
+                            // Transitioning between one and many links can change the
+                            // row keys of *other* names. Re-observe those names too.
+                            if previous.as_ref().is_some_and(|id| *id != input.entry_id())
+                                || (previous.is_none()
+                                    && input.file_attributes & MACOS_FILE_ATTRIBUTE_HARD_LINK != 0)
+                            {
+                                *full_reconcile = true;
+                            } else {
+                                entries.push(input);
+                            }
+                        }
                         SpotlightUpdateAction::Stale => stale_entry_ids.push(input.entry_id()),
                         SpotlightUpdateAction::Reconcile => *full_reconcile = true,
                     }
@@ -659,6 +680,12 @@ fn metadata_item_to_entry(
         crate::platform::macos::file_semantics::inspect(&path_buf)
     };
     let mut file_attributes = 0;
+    if metadata
+        .as_ref()
+        .is_some_and(|m| m.is_file() && m.nlink() > 1)
+    {
+        file_attributes |= MACOS_FILE_ATTRIBUTE_HARD_LINK;
+    }
     if semantics.is_package {
         file_attributes |= MACOS_FILE_ATTRIBUTE_PACKAGE;
     }

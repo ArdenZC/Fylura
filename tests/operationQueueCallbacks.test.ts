@@ -123,7 +123,11 @@ describe("operation queue store callbacks", () => {
       previewScope: null,
       previewTotal: 0,
       previewLimit: 0,
-      previewOffset: 0,
+      previewNextOffset: 0,
+      previewSelection: null,
+      operationOwner: null,
+      activeOperationKind: null,
+      isOperationCanceling: false,
       previewTruncated: false,
       previewHasMore: false,
       lastExecutionLogs: [],
@@ -399,9 +403,11 @@ describe("operation queue store callbacks", () => {
 
     await useOperationQueueStore.getState().executeSelected(true);
 
-    expect(apiMocks.materializeProviderPreview).toHaveBeenCalledWith(previewWithDownload);
+    const owner = apiMocks.materializeProviderPreview.mock.calls[0][1];
+    expect(owner).toEqual(expect.any(String));
+    expect(apiMocks.materializeProviderPreview).toHaveBeenCalledWith(previewWithDownload, owner);
     expect(apiMocks.getOperationPreviewsByFileIds).toHaveBeenCalledWith([previewWithDownload.fileId]);
-    expect(apiMocks.executeMoves).toHaveBeenCalledWith([refreshedPreview]);
+    expect(apiMocks.executeMoves).toHaveBeenCalledWith([refreshedPreview], owner);
   });
 
   it("applies the final whitelist, availability, blocking, and name-validity intersection before execution", async () => {
@@ -510,6 +516,33 @@ describe("operation queue store callbacks", () => {
     expect(useOperationQueueStore.getState().selectedOperationIds).toEqual(new Set([operation.id]));
   });
 
+  it("keeps a committed rule prefix visible even when the followup refresh fails", async () => {
+    const error = vi.spyOn(useAppStore.getState(), "showError");
+    const success = vi.spyOn(useAppStore.getState(), "showSuccess");
+    apiMocks.executeRulesForScopeV2.mockResolvedValueOnce({
+      summary: { scanned: 1000, updated: 985, skipped: 15, needsConfirmation: 0 },
+      partial: { committedLibraryRevision: 135, failedBatch: 2, reason: "fixture" }
+    });
+    apiMocks.getOperationPreviewsForScope.mockRejectedValueOnce(new Error("refresh failed"));
+    const summary = await useOperationQueueStore.getState().runDispatch(true);
+    expect(summary.updated).toBe(985);
+    expect(success).not.toHaveBeenCalled();
+    expect(error).toHaveBeenCalledWith(expect.stringContaining("135"));
+    expect(error).toHaveBeenCalledWith(expect.stringContaining("985"));
+  });
+
+  it("keeps a newer exact selection when an old scope reply arrives last", async () => {
+    let finish!: (result: ReturnType<typeof previewResult>) => void;
+    apiMocks.getOperationPreviewsForScope.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const old = useOperationQueueStore.getState().refreshPreviewsForScope({ kind: "all" });
+    const wanted = preview("current", true);
+    apiMocks.getOperationPreviewsByFileIds.mockResolvedValueOnce([wanted, wanted]);
+    await useOperationQueueStore.getState().refreshPreviewsForFiles({ kind: "all" }, new Set([wanted.fileId]));
+    finish(previewResult([preview("obsolete", true)]));
+    await old;
+    expect(useOperationQueueStore.getState().previews).toEqual([wanted]);
+  });
+
   it("loads exact operation previews for selected file ids", async () => {
     const wanted = preview("wanted", true);
     apiMocks.getOperationPreviewsByFileIds.mockResolvedValue([wanted]);
@@ -566,12 +599,66 @@ describe("operation queue store callbacks", () => {
     expect(result?.truncated).toBe(false);
   });
 
+  it("keeps a replacement operation and its selection when an older call finally returns", async () => {
+    const first = preview("old", true);
+    const response = deferred<{ logs: OperationLog[]; batchId: string }>();
+    apiMocks.executeMoves.mockReturnValueOnce(response.promise);
+    useOperationQueueStore.setState({ displayPreviews: [first], selectedOperationIds: new Set([first.id]) });
+    const pending = useOperationQueueStore.getState().executeSelected(true);
+    expect(apiMocks.executeMoves).toHaveBeenCalledOnce();
+    const next = Symbol("new");
+    useOperationQueueStore.setState({
+      operationOwner: next, activeOperationKind: "execute", selectedOperationIds: new Set(["new"])
+    });
+    response.resolve({ logs: [log("old", "success")], batchId: "old" });
+    await pending;
+    expect(useOperationQueueStore.getState()).toMatchObject({
+      operationOwner: next, activeOperationKind: "execute", selectedOperationIds: new Set(["new"]), lastExecutionLogs: []
+    });
+  });
+
+  it("never replaces a newer scope with a late manual preview reacquisition", async () => {
+    const operation = preview("op-manual-rename-first", true);
+    const newer = preview("new-scope", true);
+    const reply = deferred<OperationPreview>();
+    apiMocks.executeMoves.mockRejectedValueOnce(new Error("operation_preview_stale"));
+    apiMocks.getManualRenameOperationPreview.mockReturnValueOnce(reply.promise);
+    useOperationQueueStore.getState().setPreviewResult(previewResult([operation]), { kind: "all" });
+    const pending = useOperationQueueStore.getState().executeSelected(true);
+    await vi.waitFor(() => expect(apiMocks.getManualRenameOperationPreview).toHaveBeenCalledOnce());
+    useOperationQueueStore.getState().setPreviewResult(previewResult([newer]), { kind: "roots", roots: ["F:/Other"] });
+    reply.resolve(operation);
+    await pending;
+    expect(useOperationQueueStore.getState().previews).toEqual([newer]);
+    expect(useOperationQueueStore.getState().executionError).toBe("");
+    expect(apiMocks.executeMoves).toHaveBeenCalledOnce();
+  });
+
+  it("advances by received rows across overlapping pages and keeps the first preview per id", async () => {
+    const first = preview("A", true);
+    const next = preview("B", true);
+    const last = preview("C", false);
+    const scope = { kind: "all" } as const;
+    useOperationQueueStore.getState().setPreviewResult({
+      ...previewResult([first]), limit: 3, total: 5, hasMore: true
+    }, scope);
+    apiMocks.getOperationPreviewsForScope.mockResolvedValueOnce({
+      ...previewResult([first, next, next]), offset: 1, total: 5, limit: 3, hasMore: true
+    }).mockResolvedValueOnce({ ...previewResult([last]), limit: 3, offset: 4, total: 5 });
+    await useOperationQueueStore.getState().loadMorePreviews();
+    await useOperationQueueStore.getState().loadMorePreviews();
+    expect(apiMocks.getOperationPreviewsForScope).toHaveBeenLastCalledWith(scope, undefined, 3, 4);
+    expect(useOperationQueueStore.getState().previews).toEqual([first, next, last]);
+  });
+
   it("does not impose a renderer entry safety limit on exact ids", async () => {
-    const exactResponse = Array.from({ length: 12_000 }, (_, index) => preview(`entry-${index}`, true));
+    const exactResponse = Array.from({ length: 100_000 }, (_, index) => preview(`entry-${index}`, true));
     apiMocks.getOperationPreviewsByFileIds.mockResolvedValue(exactResponse);
     const result = await useOperationQueueStore.getState().refreshPreviewsForFiles({ kind: "all" }, new Set(["missing"]));
     expect(apiMocks.getOperationPreviewsByFileIds).toHaveBeenCalledOnce();
     expect(result?.truncated).toBe(false);
+    expect(result?.previews).toHaveLength(100_000);
+    expect(result?.previews.at(-1)?.id).toBe("entry-99999");
   });
 
   it("deduplicates preview ids while preserving first-seen backend order", async () => {
@@ -708,16 +795,16 @@ describe("operation queue store callbacks", () => {
     expect(useFileLibrarySelectionStore.getState()).toMatchObject({ focusedId: oldPath, anchorIndex: -1 });
   });
 
-  it("reacquires a stale manual Move and requires new selection/confirmation without falling back to suggestions", async () => {
+  it.each(["F:/chosen", "/data/a\\b", "/data/trailing\\"])("reacquires a stale manual Move to %s and requires new selection/confirmation without falling back to suggestions", async (directory) => {
     const operation: OperationPreview = { ...preview("op-manual-move-owned", false, "owned-file"),
-      operation_type: "move", old_name: "owned.txt", new_name: "owned.txt", target_path: "F:/chosen/owned.txt", editable_new_name: false };
+      operation_type: "move", old_name: "owned.txt", new_name: "owned.txt", target_path: directory + "/owned.txt", editable_new_name: false };
     const blocked = { ...operation, is_executable: false, blocking_reason: "manual_file_target_exists", operationFingerprint: "new-conflict-fingerprint" };
     apiMocks.executeMoves.mockRejectedValueOnce(new Error("operation_preview_stale"));
     apiMocks.getManualMoveOperationPreview.mockResolvedValueOnce(blocked);
     useOperationQueueStore.setState({ previews: [operation], displayPreviews: [operation], previewScope: { kind: "all" }, selectedOperationIds: new Set([operation.id]) });
     await useOperationQueueStore.getState().executeSelected(true);
     expect(apiMocks.executeMoves).toHaveBeenCalledOnce();
-    expect(apiMocks.getManualMoveOperationPreview).toHaveBeenCalledWith(operation.fileId, "F:/chosen", "owned.txt");
+    expect(apiMocks.getManualMoveOperationPreview).toHaveBeenCalledWith(operation.fileId, directory, "owned.txt");
     expect(apiMocks.getOperationPreviewsForScope).not.toHaveBeenCalled();
     expect(apiMocks.getManualRenameOperationPreview).not.toHaveBeenCalled();
     expect(useOperationQueueStore.getState().previews).toEqual([blocked]);

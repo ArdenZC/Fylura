@@ -1687,6 +1687,11 @@ export interface RuleMutationResultV2 {
 }
 
 export interface RuleExecutionResultV2 {
+  partial?: {
+    committedLibraryRevision: number;
+    failedBatch: number | null;
+    reason: string;
+  } | null;
   summary: RuleExecutionSummary;
   catalogRevision: number;
   classificationVersion: string;
@@ -1863,6 +1868,7 @@ export interface ContentSample {
 export interface ContentPreview {
   version: number;
   requestId: string;
+  providerDestination?: AIProviderMode | null;
   scopeHealth: { scope: FileLibraryScopeV2; health: LibraryScopeHealth; rootIds: string[]; policyRevisions: ContentPolicyRevisionRequest[] };
   exactCount: number;
   deferredCount: number | null;

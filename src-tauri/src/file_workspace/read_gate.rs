@@ -180,6 +180,15 @@ pub(crate) trait ReadGateSourceResolver: Send + Sync {
         &self,
         source: &PreviewSourceRef,
     ) -> Result<ResolvedContentSource, SourceResolutionError>;
+
+    fn permits_observation(
+        &self,
+        _source: &PreviewSourceRef,
+        _path: &Path,
+        _identity: &PhysicalFileIdentity,
+    ) -> bool {
+        true
+    }
 }
 
 /// The W1-10 wiring adapter for existing managed File Library and Browse
@@ -199,6 +208,21 @@ impl WorkspaceContentSourceResolver {
 }
 
 impl ReadGateSourceResolver for WorkspaceContentSourceResolver {
+    fn permits_observation(
+        &self,
+        source: &PreviewSourceRef,
+        path: &Path,
+        identity: &PhysicalFileIdentity,
+    ) -> bool {
+        match source {
+            PreviewSourceRef::Managed { file_id } => self
+                .database
+                .library_observation_is_current(file_id, path, identity)
+                .unwrap_or(false),
+            PreviewSourceRef::Ephemeral { .. } => true,
+            PreviewSourceRef::HostProvided { .. } => false,
+        }
+    }
     fn resolve_source(
         &self,
         source: &PreviewSourceRef,
@@ -728,10 +752,13 @@ impl MaterializationReadGate {
             return Err(map_eligibility_to_error(eligibility));
         }
         let identity = capture_read_identity(&resolved.path).map_err(map_identity_error)?;
-        if resolved
-            .displayed
-            .as_ref()
-            .is_some_and(|expected| !super::browse::same_browse_object(expected, &identity))
+        if !self
+            .resolver
+            .permits_observation(source, &resolved.path, &identity)
+            || resolved
+                .displayed
+                .as_ref()
+                .is_some_and(|expected| !super::browse::same_browse_object(expected, &identity))
         {
             return Err(ReadGateError::IdentityChanged);
         }

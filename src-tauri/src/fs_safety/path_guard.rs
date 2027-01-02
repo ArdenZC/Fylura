@@ -204,7 +204,7 @@ fn create_directory_chain_portable(path: &Path) -> Result<(), PathGuardError> {
     Ok(())
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 mod tests {
     use super::*;
     use std::fs;
@@ -222,7 +222,7 @@ mod tests {
         let _ = fs::remove_dir_all(root);
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
     #[test]
     fn rejects_symlink_component() {
         let root = std::env::temp_dir().join(format!(
@@ -239,6 +239,11 @@ mod tests {
             create_directory_chain_no_links(&link.join("child")),
             Err(PathGuardError::ReparsePoint)
         ));
+        assert!(!real
+            .join("child")
+            .try_exists()
+            .expect("inspect symlink target"));
+        assert!(link.is_symlink());
         let _ = fs::remove_dir_all(root);
     }
 }

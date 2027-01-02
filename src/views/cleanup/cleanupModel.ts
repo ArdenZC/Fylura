@@ -5,7 +5,7 @@ import type {
   OperationPreview,
   OperationPreviewResult
 } from "../../types/domain";
-import { normalizePathLike } from "../../utils/viewHelpers";
+import { isPosixAbsolutePath, normalizePathLike } from "../../utils/viewHelpers";
 
 export type CleanupTier = "safe" | "review" | "caution";
 export const FINDING_PAGE_SIZE = 100;
@@ -55,7 +55,9 @@ export function scopeKey(paths: readonly string[]): string {
 }
 
 export function normalizeScopePathForComparison(path: string): string {
-  let normalized = path.trim().replaceAll("\\", "/");
+  const trimmed = path.trim();
+  if (isPosixAbsolutePath(trimmed)) return normalizePathLike(trimmed);
+  let normalized = trimmed.replaceAll("\\", "/");
   const lower = normalized.toLocaleLowerCase();
   if (lower.startsWith("//?/unc/")) {
     normalized = `//${normalized.slice(8)}`;

@@ -8,7 +8,9 @@ import type {
   VersionedAppSettings
 } from "../types/domain";
 import { DEFAULT_SEARCH_HOTKEY } from "../utils/hotkeys";
-import { normalizePathLike, readableError } from "../utils/viewHelpers";
+import { normalizeScanRootPath, readableError, scanRootComparisonKey as settingsRootKey } from "../utils/viewHelpers";
+
+export { normalizeScanRootPath, settingsRootKey };
 
 const defaultFormatSettingsError = (error: unknown) => readableError(error);
 
@@ -40,6 +42,11 @@ interface UseAppSettingsOptions {
 export interface SettingsUpdateResult {
   settings: AppSettings;
   persisted: boolean;
+}
+
+interface HotkeyChange {
+  register: () => Promise<boolean>;
+  restore: (previous: string) => Promise<void>;
 }
 
 type SettingsPersistenceApi = Pick<typeof tauriApi, "getSettings" | "saveSettings">;
@@ -84,6 +91,11 @@ export async function saveSettingsIntent(
   } catch (error) {
     if (!isSettingsRevisionConflict(error)) throw error;
     const latest = await api.getSettings();
+    // A fresh hotkey may belong to a different registration. Never replay an
+    // earlier shortcut over that setting during an unrelated CAS retry.
+    if (partial.searchHotkey !== undefined && latest.settings.searchHotkey !== base.settings.searchHotkey) {
+      throw error;
+    }
     return api.saveSettings({
       settings: mergeAppSettings(latest.settings, partial),
       expectedRevision: latest.revision
@@ -183,8 +195,7 @@ export function defaultScanRootSettingsEqual(
 function scanRootSettingsByPath(roots: readonly ScanRootSetting[]) {
   const byPath = new Map<string, boolean>();
   for (const root of roots) {
-    const normalizedPath = normalizeScanRootPath(root.path);
-    const path = normalizePathLike(normalizedPath) || normalizedPath;
+    const path = settingsRootKey(root.path);
     if (!path) return null;
     const existingEnabled = byPath.get(path);
     if (existingEnabled !== undefined && existingEnabled !== root.enabled) return null;
@@ -266,13 +277,8 @@ function enabledRootPaths(roots: Array<ScanRootSetting | SearchRootSetting>): st
     .map((root) => root.path.trim());
 }
 
-function normalizeScanRootPath(path: string) {
-  const normalized = path.trim().replace(/\\+/g, "/");
-  return normalized.replace(/\/+$/g, "") || normalized;
-}
-
 function sameScanRootPath(left: string, right: string) {
-  return normalizePathLike(normalizeScanRootPath(left)) === normalizePathLike(normalizeScanRootPath(right));
+  return settingsRootKey(left) === settingsRootKey(right);
 }
 
 function scanRootLabel(path: string) {
@@ -282,7 +288,7 @@ function scanRootLabel(path: string) {
 }
 
 function scanRootId(path: string) {
-  const normalizedPath = normalizePathLike(normalizeScanRootPath(path));
+  const normalizedPath = settingsRootKey(path);
   const slug = normalizedPath
     .replace(/^[a-z]:/i, (drive) => drive[0] ?? "")
     .replace(/[^a-z0-9\u4e00-\u9fff]+/gi, "-")
@@ -396,15 +402,19 @@ export function useAppSettings({
   }, [isDatabaseReady]);
 
   const updateSettingsWithResult = useCallback(
-    async (partial: Partial<AppSettings>) => {
+    async (partial: Partial<AppSettings>, hotkey?: HotkeyChange) => {
       const requestId = saveRequestIdRef.current + 1;
       saveRequestIdRef.current = requestId;
       writeEpochRef.current += 1;
       const previousOptimisticSettings = latestSettingsRef.current;
       const nextSettings = mergeAppSettings(previousOptimisticSettings, partial);
 
-      latestSettingsRef.current = nextSettings;
-      setSettings(nextSettings);
+      // Files reads the delete destination from this projection. Do not apply
+      // edits to fallback defaults while the persisted baseline is unknown.
+      if (!hotkey && settingsLoadedRef.current && !settingsLoadFailedRef.current) {
+        latestSettingsRef.current = nextSettings;
+        setSettings(nextSettings);
+      }
 
       const saveIntent = async () => {
         let initialLoad: VersionedAppSettings | null = null;
@@ -428,7 +438,21 @@ export function useAppSettings({
           }
         }
         if (settingsLoadFailedRef.current || !settingsLoadedRef.current) {
-          throw new Error("settings_load_required");
+          if (mountedRef.current && requestId === saveRequestIdRef.current) {
+            latestSettingsRef.current = persistedSettingsRef.current;
+            setSettings(persistedSettingsRef.current);
+            onErrorRef.current(formatSaveErrorRef.current(new Error("settings_load_required")));
+          }
+          return { settings: persistedSettingsRef.current, persisted: false };
+        }
+        // The native registration and any compensating action must occupy
+        // the same queue slot as the revision-checked settings write.
+        if (hotkey && (!mountedRef.current || !await hotkey.register())) {
+          if (mountedRef.current && requestId === saveRequestIdRef.current) {
+            latestSettingsRef.current = persistedSettingsRef.current;
+            setSettings(persistedSettingsRef.current);
+          }
+          return { settings: persistedSettingsRef.current, persisted: false };
         }
         try {
           const saved = await saveSettingsIntent(
@@ -464,6 +488,10 @@ export function useAppSettings({
               setSettings(persistedSettingsRef.current);
             }
             return { settings: persistedSettingsRef.current, persisted: false };
+        } finally {
+          if (hotkey && persistedSettingsRef.current.searchHotkey !== partial.searchHotkey) {
+            await hotkey.restore(persistedSettingsRef.current.searchHotkey);
+          }
         }
       };
 

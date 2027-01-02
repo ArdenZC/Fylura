@@ -520,16 +520,24 @@ fn classify_event(target: &Path, event: notify::Result<Event>) -> Option<Ephemer
 }
 
 fn path_is_within_target(target: &Path, candidate: &Path) -> bool {
+    // On Unix a backslash is a literal byte, not a directory separator.
+    if !cfg!(windows) {
+        return candidate.starts_with(target);
+    }
     let target = path_key(target);
     let candidate = path_key(candidate);
     candidate == target
         || candidate
             .strip_prefix(&target)
-            .is_some_and(|suffix| suffix.starts_with('/'))
+            .is_some_and(|suffix| target.ends_with('/') || suffix.starts_with('/'))
 }
 
 fn paths_equal(left: &Path, right: &Path) -> bool {
-    path_key(left) == path_key(right)
+    if cfg!(windows) {
+        path_key(left) == path_key(right)
+    } else {
+        left == right
+    }
 }
 
 fn path_key(path: &Path) -> String {
@@ -537,9 +545,7 @@ fn path_key(path: &Path) -> String {
     while key.len() > 1 && key.ends_with('/') && !is_drive_root(&key) {
         key.pop();
     }
-    if cfg!(windows) {
-        key.make_ascii_lowercase();
-    }
+    key.make_ascii_lowercase();
     key
 }
 
@@ -742,6 +748,42 @@ mod tests {
         let request = monitor.pending_refresh().expect("coalesced request");
         assert_eq!(request.sequence, 1);
         assert_eq!(request.hint.kind, EphemeralChangeKind::ContentChanged);
+    }
+
+    #[test]
+    fn root_change_events_respect_directory_boundaries() {
+        let classify = |target: &str, child: &str| {
+            let event = Event {
+                kind: EventKind::Create(notify::event::CreateKind::File),
+                paths: vec![PathBuf::from(child)],
+                attrs: EventAttributes::new(),
+            };
+            classify_event(Path::new(target), Ok(event))
+        };
+        for (root, child) in [("/", "/a.txt"), ("D:/", "D:/a.txt")] {
+            assert_eq!(
+                classify(root, child),
+                Some(EphemeralChangeKind::ContentChanged)
+            );
+        }
+        assert_eq!(classify("D:/", "E:/a.txt"), None);
+        assert_eq!(classify("D:/work", "D:/work-elsewhere/a.txt"), None);
+        #[cfg(windows)]
+        assert_eq!(
+            classify(r"D:\", "d:/a.txt"),
+            Some(EphemeralChangeKind::ContentChanged)
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn literal_backslash_in_watch_target_is_not_a_path_separator() {
+        let target = Path::new(r"/work/a\b");
+        let nested = Path::new("/work/a/b");
+        assert!(!paths_equal(target, nested));
+        assert!(!path_is_within_target(target, &nested.join("file")));
+        assert!(!path_is_within_target(nested, &target.join("file")));
+        assert!(path_is_within_target(target, &target.join("file")));
     }
 
     #[test]

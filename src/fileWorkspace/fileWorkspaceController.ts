@@ -121,6 +121,9 @@ export class FileWorkspaceController {
   private locationsToken?: WorkspaceRequestToken;
   private pendingLocations?: { token: WorkspaceRequestToken; result: Promise<LocationDescriptor[] | null> };
   private pendingEnumerations = new Map<string, PendingEnumeration>();
+  // A filter or monitor refresh can replace a listing without changing the
+  // navigation epoch. Only its latest start may publish or retire pages.
+  private listingRequest?: PendingEnumeration;
   private activeThumbnailRequests = new Set<string>();
   private ownedPreviewIds = new Set<string>();
   // Disposal entries are retained only while backend cleanup is in flight.
@@ -340,12 +343,14 @@ export class FileWorkspaceController {
     const requestedPathRef = pathRef ?? browseTarget.pathRef;
     owner.pathRefs.set(requestedPathRef.id, requestedPathRef);
     const pending: PendingEnumeration = { sessionId, requestId };
+    this.listingRequest = pending;
+    const current = () => this.listingRequest === pending && this.session.canPublish(token);
     const pendingKey = `start:${sessionId}:${requestId}`;
     this.pendingEnumerations.set(pendingKey, pending);
     try {
       const retention = this.waitForPathRetention(owner, requestedPathRef.id);
       const retained = typeof retention === "boolean" ? retention : await retention;
-      if (!retained || !this.session.canPublish(token)) return null;
+      if (!retained || !current()) return null;
       const request: BrowseStartEnumerationRequest = {
         sessionId,
         requestId,
@@ -361,7 +366,7 @@ export class FileWorkspaceController {
         // Only re-admit the original root through WorkspaceSession's locator.
         // Never substitute the root for a child or retry a fresh admission.
         const reason = error instanceof Error ? error.message : error;
-        if (reason !== "browse_session_not_found" || !this.session.canPublish(token)
+        if (reason !== "browse_session_not_found" || !current()
           || this.liveHistoryEpoch !== token.epoch || owner.response.rootPathRef.id !== requestedPathRef.id
           || this.session.serializeRestoreLocator()?.kind !== "browse") throw error;
         this.liveHistoryEpoch = null;
@@ -369,7 +374,7 @@ export class FileWorkspaceController {
         await this.restoreCurrentHistoryBrowse();
         return null; // The new epoch owns enumeration and publication.
       }
-      if (!this.session.canPublish(token)) {
+      if (!current() || page.sessionId !== sessionId) {
         await this.releasePageLater(page);
         return null;
       }
@@ -377,18 +382,19 @@ export class FileWorkspaceController {
       owner.promotedPathRefs.add(requestedPathRef.id);
       this.publishPage(page);
       await this.releasePagesForSupersededEnumerations(owner, page.enumerationId);
-      if (!this.session.canPublish(token)) return null;
+      if (!current()) return null;
       return page;
     } finally {
-      this.pendingEnumerations.delete(pendingKey);
+      if (this.pendingEnumerations.get(pendingKey) === pending) this.pendingEnumerations.delete(pendingKey);
     }
   }
 
-  async nextPage(pageSize = 100, options?: { deferEmptyProgress?: boolean }): Promise<BrowsePage | null> {
+  async nextPage(pageSize = 100, options?: { deferEmptyProgress?: boolean; expectedEnumerationId?: string }): Promise<BrowsePage | null> {
     if (this.suspendedValue || this.session.disposed) return null;
     const browseTarget = this.currentBrowseTarget();
     const currentPage = this.currentPage;
     if (browseTarget === null || currentPage?.nextCursor === undefined) return null;
+    if (options?.expectedEnumerationId !== undefined && options.expectedEnumerationId !== currentPage.enumerationId) return null;
     const sessionId = browseTarget.location.kind === "ephemeral"
       ? browseTarget.location.browseSessionId
       : "";
@@ -402,7 +408,10 @@ export class FileWorkspaceController {
       requestId: enumeration.requestId,
       enumeration
     };
+    const listing = this.listingRequest;
+    if (listing && !listing.enumeration) return null;
     const pendingKey = `next:${sessionId}:${enumeration.enumerationId}:${token.epoch}`;
+    if (this.pendingEnumerations.has(pendingKey)) return null;
     this.pendingEnumerations.set(pendingKey, pending);
     const request: BrowseNextPageRequest = {
       sessionId,
@@ -411,7 +420,8 @@ export class FileWorkspaceController {
     };
     try {
       const page = await this.api.browseNextPage(request);
-      if (!this.session.canPublish(token)) {
+      if (!this.session.canPublish(token) || this.listingRequest !== listing || this.currentPage !== currentPage
+        || page.sessionId !== sessionId || page.enumerationId !== currentPage.enumerationId) {
         await this.releasePageLater(page);
         return null;
       }
@@ -500,24 +510,28 @@ export class FileWorkspaceController {
     if (sessionId === undefined) return null;
     const token = this.session.beginRequest();
     const pendingKey = `refresh:${sessionId}:${requestId}`;
-    this.pendingEnumerations.set(pendingKey, { sessionId, requestId });
+    const pending: PendingEnumeration = { sessionId, requestId };
+    this.listingRequest = pending;
+    this.pendingEnumerations.set(pendingKey, pending);
+    const current = () => this.listingRequest === pending && this.session.canPublish(token);
     try {
       const page = await this.api.changeRefresh({ monitorId, requestId, pageSize, query });
-      if (!this.session.canPublish(token)) {
+      if (!current() || page.sessionId !== sessionId) {
         await this.releasePageLater(page);
         return null;
       }
+      pending.enumeration = enumerationForPage(page);
       this.publishPage(page);
       const owner = this.ownedBrowseSessions.get(sessionId);
       if (owner !== undefined) {
         await this.releasePagesForSupersededEnumerations(owner, page.enumerationId);
       }
-      if (!this.session.canPublish(token)) return null;
+      if (!current()) return null;
       this.pendingChangeValue = null;
       this.emit();
       return page;
     } finally {
-      this.pendingEnumerations.delete(pendingKey);
+      if (this.pendingEnumerations.get(pendingKey) === pending) this.pendingEnumerations.delete(pendingKey);
     }
   }
 
@@ -1050,6 +1064,7 @@ export class FileWorkspaceController {
   /** Teardown disposable target work while preserving history-owned sessions. */
   private teardownCurrentTargetWork(): Promise<unknown> {
     const pendingEnumerations = [...this.pendingEnumerations.values()];
+    this.listingRequest = undefined;
     this.pendingEnumerations.clear();
     const enumerationCalls = new Map<string, () => Promise<unknown>>();
     for (const pending of pendingEnumerations) {

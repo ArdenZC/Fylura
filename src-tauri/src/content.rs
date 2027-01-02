@@ -62,6 +62,7 @@ pub(crate) use office_visual::{OfficeAsset, OfficePage};
 mod policy;
 mod preview;
 mod repository;
+mod retention;
 #[cfg(all(test, windows))]
 mod search_profile;
 mod search_window;
@@ -92,12 +93,14 @@ enum ArtifactWrite {
 
 const CONTENT_VERSION: i32 = 1;
 const EXTRACTOR_VERSION: &str = "content-extractor-v1";
-const XLSX_VERSION: &str = "content-xlsx-visible-values-v3";
-const PPTX_VERSION: &str = "content-pptx-visible-slides-v2";
-const PDF_VERSION: &str = "content-pdf-xref-pages-v3";
+const DOCX_VERSION: &str = "content-docx-visible-runs-v2";
+const XLSX_VERSION: &str = "content-xlsx-visible-values-v4";
+const PPTX_VERSION: &str = "content-pptx-visible-slides-v3";
+const PDF_VERSION: &str = "content-pdf-visible-operands-v5";
 
 fn extractor_version(family: &str) -> &'static str {
     match family {
+        "docx" => DOCX_VERSION,
         "xlsx" => XLSX_VERSION,
         "pptx" => PPTX_VERSION,
         "pdf_text" => PDF_VERSION,
@@ -145,6 +148,7 @@ pub struct ContentRunManager(Arc<Mutex<ContentRunRegistry>>);
 struct ContentRunRegistry {
     active: HashMap<String, ContentRunCancellation>,
     next_generation: u64,
+    retention: Option<tokio::sync::mpsc::Sender<()>>,
 }
 
 #[derive(Clone)]
@@ -410,6 +414,7 @@ pub struct ContentPreviewDto {
     pub blocked_reasons: Vec<String>,
     pub local_allowed: bool,
     pub cloud_allowed: bool,
+    pub provider_destination: Option<&'static str>,
     pub raw_retention_disclosure: String,
     pub sample: Vec<ContentSampleDto>,
     pub library_revision: i64,
@@ -640,47 +645,7 @@ impl Database {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = crate::db::current_unix_seconds();
         let stale_cutoff = now.saturating_sub(30 * 24 * 60 * 60);
-        let retained_cutoff = now.saturating_sub(7 * 24 * 60 * 60);
-        tx.execute(
-            "UPDATE content_artifacts SET raw_text=NULL, text_retained=0,
-                    revision=revision+1, updated_at=?1
-             WHERE text_retained=1 AND updated_at < ?2",
-            params![now, retained_cutoff],
-        )?;
-        let retained_ids = {
-            let mut stmt = tx.prepare(
-                "SELECT id, COALESCE(length(CAST(raw_text AS BLOB)), 0)
-                 FROM content_artifacts
-                 WHERE text_retained=1 AND raw_text IS NOT NULL
-                 ORDER BY updated_at DESC, id DESC",
-            )?;
-            let rows = stmt.query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-            })?;
-            let mut used = 0_i64;
-            let mut overflow = Vec::new();
-            for row in rows {
-                let (id, chars) = row?;
-                if used.saturating_add(chars) > MAX_RETAINED_TEXT_BYTES {
-                    overflow.push(id);
-                } else {
-                    used = used.saturating_add(chars);
-                }
-            }
-            overflow
-        };
-        for id in retained_ids {
-            tx.execute(
-                "UPDATE content_artifacts SET raw_text=NULL, text_retained=0,
-                        revision=revision+1, updated_at=?2 WHERE id=?1",
-                params![id, now],
-            )?;
-        }
-        tx.execute(
-            "UPDATE content_artifact_fts SET raw_text=NULL
-             WHERE artifact_id IN (SELECT id FROM content_artifacts WHERE text_retained=0)",
-            [],
-        )?;
+        retention::enforce(&tx, now)?;
         let deleted_artifacts = tx.execute(
             "DELETE FROM content_artifacts WHERE status='stale' AND updated_at < ?1",
             params![stale_cutoff],
@@ -722,7 +687,7 @@ impl Database {
         let now = crate::db::current_unix_seconds();
         // Older Office/PDF extractors could emit unreferenced text. Scrub
         // derived fields and FTS together, preserving stale identity only.
-        for family in ["xlsx", "pptx", "pdf_text"] {
+        for family in ["docx", "xlsx", "pptx", "pdf_text"] {
             let version = extractor_version(family);
             conn.execute(
                 "DELETE FROM content_artifact_fts WHERE artifact_id IN (
@@ -742,7 +707,7 @@ impl Database {
         conn.execute(
             "UPDATE content_artifacts SET status='stale', revision=revision+1,
                     updated_at=?1
-             WHERE status='current' AND extractor_family NOT IN ('xlsx','pptx','pdf_text') AND extractor_version <> ?2",
+             WHERE status='current' AND extractor_family NOT IN ('docx','xlsx','pptx','pdf_text') AND extractor_version <> ?2",
             params![now, EXTRACTOR_VERSION],
         )?;
         let changed = conn.execute(
@@ -819,6 +784,11 @@ impl Database {
             || request.policy.root_revision != request.expected_root_revision
         {
             return Err(DbError::Validation("content_root_revision_conflict".into()));
+        }
+        if load_policy(&tx, &request.root_id)?.policy_revision != request.expected_policy_revision {
+            return Err(DbError::Validation(
+                "content_policy_revision_conflict".into(),
+            ));
         }
         let now = crate::db::current_unix_seconds();
         let families = serde_json::to_string(&request.policy.extractor_families)?;
@@ -908,7 +878,7 @@ impl Database {
         &self,
         request: StartContentRunRequest,
     ) -> Result<ContentRunDto, DbError> {
-        self.start_content_run_inner(request, None)
+        self.start_content_run_inner(request, None, None)
     }
 
     pub fn start_content_run_with_manager(
@@ -916,13 +886,16 @@ impl Database {
         request: StartContentRunRequest,
         manager: &ContentRunManager,
     ) -> Result<ContentRunDto, DbError> {
-        self.start_content_run_inner(request, Some(manager))
+        let result = self.start_content_run_inner(request, Some(manager), None);
+        manager.retention_changed();
+        result
     }
 
     fn start_content_run_inner(
         &self,
         request: StartContentRunRequest,
         manager: Option<&ContentRunManager>,
+        rebuild: Option<&ContentArtifactMutationRequest>,
     ) -> Result<ContentRunDto, DbError> {
         validate_start_request(&request)?;
         let confirmed_snapshot = |conn: &Connection| -> Result<ContentSnapshot, DbError> {
@@ -981,6 +954,17 @@ impl Database {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         // The transaction must still see the same preview and provider.
         let snapshot = confirmed_snapshot(&tx)?;
+        if let Some(rebuild) = rebuild {
+            if !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM content_artifacts WHERE file_id=?1 AND revision=?2)",
+                params![rebuild.file_id.trim(), rebuild.expected_revision],
+                |row| row.get::<_, bool>(0),
+            )? {
+                return Err(DbError::Validation(
+                    "content_artifact_revision_conflict".into(),
+                ));
+            }
+        }
         if let Some(revision) = &provider_settings_revision {
             if ai_settings_revision_on(&tx)? != *revision {
                 return Err(DbError::Validation(
@@ -1052,6 +1036,17 @@ impl Database {
         for (ordinal, candidate) in snapshot.candidates.iter().enumerate() {
             let policy = load_policy(&tx, &candidate.root_id)?;
             let extractor_family = classify_candidate(candidate, Some(&policy)).extractor_family;
+            // Transfer the per-file publication right in the admission transaction.
+            // A missing or stale item can never regain it by finishing later.
+            tx.execute(
+                "UPDATE content_run_items SET status='stale', provider_status='stale',
+                    provider_owner=NULL, provider_revision=provider_revision+1,
+                    error_code='content_item_superseded', revision=revision+1, updated_at=?2
+                 WHERE file_id=?1 AND (status IN ('pending','running')
+                   OR (status='completed' AND provider_status IN ('pending','running','failed','stale')
+                       AND run_id IN (SELECT id FROM content_runs WHERE provider_confirmed=1)))",
+                params![candidate.id, now],
+            )?;
             tx.execute(
                 "INSERT INTO content_run_items(
                     id, run_id, file_id, ordinal, status, root_id, source_is_dir,
@@ -1481,7 +1476,7 @@ impl Database {
             where_clause.push_str(
                 " AND content_artifact_fts MATCH ?
                   AND (content_artifact_fts.raw_text IS NULL OR
-                    (ca.text_retained=1 AND p.raw_retention_mode='bounded'
+                    (ca.text_retained=1 AND p.raw_retention_mode='bounded' AND ca.created_at>?
                      AND length(ca.raw_text)<=p.raw_retention_chars
                      AND content_artifact_fts.raw_text=ca.raw_text))",
             );
@@ -1489,6 +1484,9 @@ impl Database {
             excerpt =
                 "substr(snippet(content_artifact_fts,-1,char(57344),char(57345),'…',24),1,480)";
             params.push(SqlValue::Text(query));
+            params.push(SqlValue::Integer(
+                crate::db::current_unix_seconds() - retention::RAW_TTL,
+            ));
         }
         // Materialize only bounded candidate IDs before building excerpts.
         // Continue after denied rows internally. The public cursor always
@@ -1757,7 +1755,7 @@ impl Database {
             preview_fingerprint: preview.preview_fingerprint,
             confirmed: true,
         };
-        self.start_content_run(run_request)?;
+        self.start_content_run_inner(run_request, None, Some(&request))?;
         let rebuilt = self
             .get_content_artifact(&request.file_id)?
             .ok_or_else(|| DbError::Validation("content_artifact_not_created".into()))?;
@@ -1796,9 +1794,10 @@ impl Database {
         )?;
         let affected_run_ids = {
             let mut stmt =
-                tx.prepare("SELECT DISTINCT run_id FROM content_run_items WHERE artifact_id=?1")?;
-            let rows =
-                stmt.query_map(params![artifact_id.as_str()], |row| row.get::<_, String>(0))?;
+                tx.prepare("SELECT DISTINCT run_id FROM content_run_items WHERE file_id=?1")?;
+            let rows = stmt.query_map(params![request.file_id.trim()], |row| {
+                row.get::<_, String>(0)
+            })?;
             rows.collect::<Result<Vec<_>, _>>()?
         };
         tx.execute(
@@ -1806,15 +1805,17 @@ impl Database {
             params![artifact_id],
         )?;
         tx.execute(
-            "UPDATE content_run_items SET artifact_id=NULL, provider_status='stale',
+            "UPDATE content_run_items SET artifact_id=NULL, status='stale', provider_status='stale',
+                    provider_owner=NULL, provider_revision=provider_revision+1,
                     error_code='content_artifact_deleted', error_detail='Content artifact deleted by user.',
                     revision=revision+1, updated_at=?2
-             WHERE artifact_id=?1",
-            params![artifact_id, crate::db::current_unix_seconds()],
+             WHERE file_id=?1",
+            params![request.file_id.trim(), crate::db::current_unix_seconds()],
         )?;
         for run_id in affected_run_ids {
             tx.execute(
-                "UPDATE content_runs SET status=CASE WHEN status IN ('completed','partially_completed') THEN 'stale' ELSE status END,
+                "UPDATE content_runs SET status=CASE WHEN status IN ('completed','partially_completed')
+                        OR provider_owner IS NOT NULL THEN 'stale' ELSE status END, provider_owner=NULL,
                         last_error_code='content_artifact_deleted',
                         last_error_detail='A referenced content artifact was deleted; the source file remains untouched.',
                         revision=revision+1, updated_at=?2 WHERE id=?1",
@@ -1837,7 +1838,7 @@ impl Database {
             ));
         }
         let mut conn = self.conn()?;
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let current = current_library_revision(&tx)?;
         if current != request.expected_library_revision {
             return Err(DbError::Validation(
@@ -1845,7 +1846,10 @@ impl Database {
             ));
         }
         let resolved = resolve_scope(&tx, &request.scope)?;
-        if resolved.health.state != "healthy" && resolved.health.state != "empty" {
+        if !matches!(
+            resolved.health.state.as_str(),
+            "healthy" | "empty" | "partial"
+        ) {
             return Err(DbError::Validation("content_scope_unavailable".into()));
         }
         let root_ids = resolved
@@ -1890,62 +1894,36 @@ impl Database {
                 ));
             }
         }
-        let scoped_file_sql = format!("SELECT f.id FROM files f WHERE {}", resolved.clause);
-        let scoped_file_ids = {
-            let mut stmt = tx.prepare(&scoped_file_sql)?;
-            let rows = stmt.query_map(params_from_iter(resolved.params.iter()), |row| {
-                row.get::<_, String>(0)
-            })?;
-            rows.collect::<Result<Vec<_>, _>>()?
-        };
-        if scoped_file_ids.is_empty() {
-            tx.commit()?;
-            return Ok(0);
-        }
-        let scoped_artifact_ids = {
-            let mut stmt = tx.prepare(&format!(
-                "SELECT ca.id FROM content_artifacts ca JOIN files f ON f.id=ca.file_id WHERE {}",
-                resolved.clause
-            ))?;
-            let rows = stmt.query_map(params_from_iter(resolved.params.iter()), |row| {
-                row.get::<_, String>(0)
-            })?;
-            rows.collect::<Result<Vec<_>, _>>()?
-        };
+        // Purge owns stored data, not the live Browse projection. Offline,
+        // disabled and relocated roots still have an exact durable identity.
+        let roots = serde_json::to_string(&root_ids)?;
         let run_ids = {
-            let mut stmt = tx.prepare(&format!(
-                "SELECT DISTINCT cri.run_id FROM content_run_items cri
-                 JOIN files f ON f.id=cri.file_id WHERE {}",
-                resolved.clause
-            ))?;
-            let rows = stmt.query_map(params_from_iter(resolved.params.iter()), |row| {
-                row.get::<_, String>(0)
-            })?;
+            let mut stmt = tx.prepare(
+                "SELECT DISTINCT run_id FROM content_run_items
+                 WHERE root_id IN (SELECT value FROM json_each(?1))
+                    OR (root_id IS NULL AND artifact_id IN (
+                        SELECT id FROM content_artifacts WHERE scan_root_id IN (SELECT value FROM json_each(?1))))",
+            )?;
+            let rows = stmt.query_map([&roots], |row| row.get::<_, String>(0))?;
             rows.collect::<Result<Vec<_>, _>>()?
         };
+        tx.execute(
+            "DELETE FROM content_run_items
+             WHERE root_id IN (SELECT value FROM json_each(?1))
+                OR (root_id IS NULL AND artifact_id IN (
+                    SELECT id FROM content_artifacts WHERE scan_root_id IN (SELECT value FROM json_each(?1))))",
+            [&roots],
+        )?;
+        tx.execute(
+            "DELETE FROM content_artifact_fts WHERE artifact_id IN
+               (SELECT id FROM content_artifacts WHERE scan_root_id IN (SELECT value FROM json_each(?1)))",
+            [&roots],
+        )?;
         let changed = tx.execute(
-            &format!(
-                "DELETE FROM content_artifacts WHERE file_id IN ({})",
-                scoped_file_sql
-            ),
-            params_from_iter(resolved.params.iter()),
+            "DELETE FROM content_artifacts WHERE scan_root_id IN (SELECT value FROM json_each(?1))",
+            [&roots],
         )? as i64;
-        for artifact_id in scoped_artifact_ids {
-            tx.execute(
-                "DELETE FROM content_artifact_fts WHERE artifact_id=?1",
-                params![artifact_id],
-            )?;
-        }
         for run_id in run_ids {
-            let mut values = vec![SqlValue::Text(run_id.clone())];
-            values.extend(resolved.params.iter().cloned());
-            tx.execute(
-                &format!(
-                    "DELETE FROM content_run_items WHERE run_id=?1 AND file_id IN ({})",
-                    scoped_file_sql
-                ),
-                params_from_iter(values.iter()),
-            )?;
             let remaining: i64 = tx.query_row(
                 "SELECT COUNT(*) FROM content_run_items WHERE run_id=?1",
                 params![run_id],
@@ -2195,8 +2173,7 @@ impl Database {
                     )?;
                     continue;
                 }
-                let provider_is_cloud =
-                    matches!(settings.provider, AIProviderKind::OpenAICompatible);
+                let provider_is_cloud = settings.destination() == "cloud";
                 if provider_is_cloud
                     && matches!(artifact.risk_level.as_str(), "Sensitive" | "System")
                 {
@@ -2285,7 +2262,34 @@ impl Database {
                     "schemaVersion": "content_understanding_v1",
                     "text": payload,
                 });
-                let raw = match provider.chat_json_with_cancellation(AIChatRequest {
+                let cancelled = || cancellation.is_some_and(CancellationToken::is_cancelled);
+                // Close the configuration/claim gap between prompt preparation and
+                // submission. The transaction ends before waiting on any I/O.
+                let dispatch = |submit: &mut dyn FnMut()| {
+                    let Ok(mut conn) = self.conn() else {
+                        return false;
+                    };
+                    let Ok(tx) = conn.transaction_with_behavior(TransactionBehavior::Immediate)
+                    else {
+                        return false;
+                    };
+                    if !Self::provider_dispatch_is_current(
+                        &tx,
+                        run_id,
+                        &run_claim,
+                        &item_claim,
+                        &artifact,
+                        &settings_revision,
+                    )
+                    .unwrap_or(false)
+                        || cancelled()
+                    {
+                        return false;
+                    }
+                    submit();
+                    true
+                };
+                let raw = match provider.chat_json_with_dispatch(AIChatRequest {
                 messages: vec![
                     AIChatMessage {
                         role: "system".into(),
@@ -2315,7 +2319,7 @@ impl Database {
                     }),
                     ..Default::default()
                 },
-            }, &|| cancellation.is_some_and(CancellationToken::is_cancelled)) {
+            }, &cancelled, Some(&dispatch)) {
                 Ok(raw) => raw,
                 Err(error) => {
                     blocked += 1;
@@ -2463,6 +2467,7 @@ impl Database {
             tx.commit()?;
             return Ok(None);
         }
+        let settings_revision = ai_settings_revision_on(&tx)?;
         let claim = tx.query_row(
             "SELECT provider_revision, source_size, source_mtime, source_hash,
                     root_id, policy_revision
@@ -2472,6 +2477,7 @@ impl Database {
             params![run_id, artifact_id, owner],
             |row| {
                 Ok(ProviderItemClaim {
+                    settings_revision,
                     owner: owner.clone(),
                     provider_revision: row.get(0)?,
                     source_size: row.get(1)?,
@@ -2835,6 +2841,40 @@ impl Database {
         Ok(extraction.text.chars().take(12_000).collect())
     }
 
+    fn provider_dispatch_is_current(
+        conn: &Connection,
+        run_id: &str,
+        run_claim: &ProviderRunClaim,
+        item_claim: &ProviderItemClaim,
+        artifact: &UnderstandingArtifact,
+        settings_revision: &str,
+    ) -> Result<bool, DbError> {
+        if settings_revision != item_claim.settings_revision
+            || ai_settings_revision_on(conn)? != settings_revision
+            || current_library_revision(conn)? != run_claim.expected_library_revision
+        {
+            return Ok(false);
+        }
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM content_run_items i
+             JOIN content_runs r ON r.id=i.run_id
+             JOIN content_artifacts a ON a.id=i.artifact_id
+             WHERE r.id=?1 AND r.revision=?2 AND r.provider_owner=?3 AND r.status='running'
+               AND i.provider_owner=?4 AND i.provider_revision=?5 AND i.provider_status='running'
+               AND i.status='completed' AND a.id=?6 AND a.revision=?7 AND a.status='current')",
+            params![
+                run_id,
+                run_claim.revision,
+                run_claim.owner,
+                item_claim.owner,
+                item_claim.provider_revision,
+                artifact.id,
+                artifact.revision
+            ],
+            |row| row.get(0),
+        )?)
+    }
+
     fn publish_provider_result(
         &self,
         run_id: &str,
@@ -2859,6 +2899,8 @@ impl Database {
             .map(|value| value.chars().take(16).collect::<String>());
         let provenance = serde_json::json!({
             "source": "interactive-provider",
+            "providerPolicyRevision": item_claim.settings_revision,
+            "destination": settings.destination(),
             "provider": format!("{:?}", settings.provider),
             "model": settings.model.chars().take(128).collect::<String>(),
             "promptPolicyVersion": 1,
@@ -2866,6 +2908,16 @@ impl Database {
         });
         let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if ai_settings_revision_on(&tx)? != item_claim.settings_revision {
+            tx.execute("UPDATE content_run_items SET provider_status='stale',provider_owner=NULL,
+                 error_code='content_provider_configuration_changed',revision=revision+1, updated_at=unixepoch()
+                 WHERE run_id=?1 AND artifact_id=?2 AND provider_status='running' AND provider_owner=?3 AND provider_revision=?4",
+                 params![run_id,artifact.id,item_claim.owner,item_claim.provider_revision])?;
+            tx.commit()?;
+            return Err(DbError::Validation(
+                "content_provider_configuration_changed".into(),
+            ));
+        }
         let run_state: (String, i64, Option<String>) = tx.query_row(
             "SELECT status, revision, provider_owner FROM content_runs WHERE id=?1",
             params![run_id],
@@ -3106,7 +3158,10 @@ impl Database {
                 self.finish_content_run(run_id, "cancelled", completed, blocked, failed, None)?;
                 return self.get_content_run(run_id);
             }
-            self.mark_content_item(run_id, ordinal as i64, "running", None, None)?;
+            if !self.mark_content_item(run_id, ordinal as i64, "running", None, None)? {
+                blocked += 1;
+                continue;
+            }
             let policy = self.get_content_scope_policy(&candidate.root_id)?;
             let classification = classify_candidate(candidate, Some(&policy));
             let extraction = if classification.status == "supported" {
@@ -3215,8 +3270,11 @@ impl Database {
                 }
             }
             if extraction.status == "completed" {
-                self.mark_content_item(run_id, ordinal as i64, "completed", None, None)?;
-                completed += 1;
+                if self.mark_content_item(run_id, ordinal as i64, "completed", None, None)? {
+                    completed += 1;
+                } else {
+                    blocked += 1;
+                }
             } else if matches!(extraction.status, "blocked" | "unsupported") {
                 self.mark_content_item(
                     run_id,
@@ -3253,7 +3311,7 @@ impl Database {
         status: &str,
         code: Option<&str>,
         detail: Option<&str>,
-    ) -> Result<(), DbError> {
+    ) -> Result<bool, DbError> {
         let conn = self.conn()?;
         let changed = conn.execute(
             "UPDATE content_run_items SET status=?3, error_code=?4, error_detail=?5,
@@ -3269,11 +3327,17 @@ impl Database {
             ],
         )?;
         if changed != 1 {
+            if conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM content_run_items WHERE run_id=?1 AND ordinal=?2 AND status='stale')",
+                params![run_id, ordinal], |row| row.get::<_, bool>(0),
+            )? {
+                return Ok(false);
+            }
             return Err(DbError::Validation(
                 "content_run_item_owner_conflict".into(),
             ));
         }
-        Ok(())
+        Ok(true)
     }
 
     fn finish_content_run(
@@ -3374,6 +3438,14 @@ impl Database {
                 "content_run_item_owner_conflict".into(),
             ));
         }
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM content_run_items
+             WHERE run_id=?1 AND file_id=?2 AND status='running')",
+            params![run_id, candidate.id],
+            |row| row.get::<_, bool>(0),
+        )? {
+            return Ok(ArtifactWrite::Stale);
+        }
         if extraction.status == "completed" {
             let live = load_policy(&tx, &candidate.root_id)?;
             match revalidate_content_ledger(
@@ -3442,6 +3514,7 @@ impl Database {
                 summary=excluded.summary, keywords_json=excluded.keywords_json,
                 language=excluded.language, truncated=excluded.truncated,
                 text_retained=excluded.text_retained, raw_text=excluded.raw_text,
+                created_at=excluded.created_at, provider_kind=NULL, provider_model=NULL, prompt_policy_version=NULL,
                 provenance_json=excluded.provenance_json, revision=content_artifacts.revision+1,
                 updated_at=excluded.updated_at, last_run_id=excluded.last_run_id",
             params![
@@ -3491,6 +3564,9 @@ impl Database {
                 candidate.id,
             ],
         )?;
+        if raw_retained {
+            retention::enforce(&tx, now)?;
+        }
         tx.commit()?;
         Ok(ArtifactWrite::Published)
     }
@@ -3756,8 +3832,10 @@ fn artifact_is_readable(
     library: i64,
     cancel: Option<&CancellationToken>,
 ) -> bool {
-    if matches!(hit.extractor_family.as_str(), "xlsx" | "pptx" | "pdf_text")
-        && hit.extractor_version != extractor_version(&hit.extractor_family)
+    if matches!(
+        hit.extractor_family.as_str(),
+        "docx" | "xlsx" | "pptx" | "pdf_text"
+    ) && hit.extractor_version != extractor_version(&hit.extractor_family)
     {
         return false;
     }
@@ -4467,7 +4545,7 @@ fn hex_encode(value: &[u8]) -> String {
 }
 
 fn hex_decode(value: &str) -> Result<Vec<u8>, DbError> {
-    if !value.len().is_multiple_of(2) {
+    if !value.len().is_multiple_of(2) || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(DbError::Validation("content_cursor_invalid".into()));
     }
     (0..value.len())
@@ -4846,7 +4924,10 @@ mod tests {
 
         let docx = office_xml_extraction(
             "docx",
-            office_fixture("word/document.xml", "<w:document>Hello docx</w:document>"),
+            office_fixture(
+                "word/document.xml",
+                "<w:document><w:t>Hello docx</w:t></w:document>",
+            ),
             &policy,
             &["word/document.xml"],
         )
@@ -4875,7 +4956,7 @@ mod tests {
             "pptx",
             office_fixture(
                 "ppt/slides/slide1.xml",
-                "<p:sld><p:sp>Slide value</p:sp></p:sld>",
+                "<p:sld><p:sp><a:t>Slide value</a:t></p:sp></p:sld>",
             ),
             &policy,
             &["ppt/slides/slide1.xml"],
@@ -5328,11 +5409,23 @@ mod tests {
         exercise_publication_race(PublicationRace::PolicyRevoked);
     }
 
+    #[test]
+    fn newer_run_owns_the_artifact_when_an_earlier_read_finishes_late() {
+        exercise_publication_race(PublicationRace::Superseded);
+    }
+
+    #[test]
+    fn delete_revokes_an_in_flight_file_item_without_an_artifact_link() {
+        exercise_publication_race(PublicationRace::Deleted);
+    }
+
     #[derive(Clone, Copy)]
     enum PublicationRace {
         ExtractorCancel,
         RunCancel,
         PolicyRevoked,
+        Superseded,
+        Deleted,
     }
 
     fn exercise_publication_race(race: PublicationRace) {
@@ -5457,9 +5550,20 @@ mod tests {
         let started_for_hook = Arc::clone(&started);
         let db = Arc::new(db);
         let db_for_worker = Arc::clone(&db);
+        if matches!(race, PublicationRace::Deleted) {
+            db.conn().unwrap().execute(
+                "INSERT INTO content_artifacts(id,file_id,scan_root_id,source_size,source_mtime,source_is_dir,
+                 source_hash,extractor_family,extractor_version,policy_revision,content_fingerprint,status,
+                 revision,created_at,updated_at) VALUES('previous','pdf-run-cancel-file',?1,?2,?3,0,?4,
+                 'pdf_text',?5,1,'test','current',1,1,1)",
+                params![root_id,size,mtime,source_hash,PDF_VERSION],
+            ).unwrap();
+        }
         let run = run_pdf_with_hang_protection(move || {
             let cancel_hook = || {
-                started_for_hook.store(true, Ordering::SeqCst);
+                if started_for_hook.swap(true, Ordering::SeqCst) {
+                    return;
+                }
                 match race {
                     PublicationRace::ExtractorCancel => {
                         cancel_for_hook.store(true, Ordering::SeqCst)
@@ -5476,6 +5580,38 @@ mod tests {
                     PublicationRace::PolicyRevoked => {
                         assert_eq!(db_for_worker.conn().unwrap().execute(
                             "UPDATE content_scope_policies SET enabled=0,policy_revision=policy_revision+1 WHERE scan_root_id=?1",[root_id]).unwrap(),1);
+                    }
+                    PublicationRace::Superseded => {
+                        let preview = db_for_worker
+                            .preview_content(ContentPreviewRequest {
+                                version: CONTENT_VERSION,
+                                request_id: request.request_id.clone(),
+                                scope: request.scope.clone(),
+                                selection_file_ids: request.selection_file_ids.clone(),
+                                mode: request.mode.clone(),
+                                expected_library_revision: library_revision,
+                                expected_policy_revisions: request
+                                    .expected_policy_revisions
+                                    .clone(),
+                                provider_mode: request.provider_mode.clone(),
+                            })
+                            .unwrap();
+                        let newer = db_for_worker
+                            .start_content_run(StartContentRunRequest {
+                                preview_fingerprint: preview.preview_fingerprint,
+                                ..request.clone()
+                            })
+                            .unwrap();
+                        assert_eq!(newer.status, "completed");
+                    }
+                    PublicationRace::Deleted => {
+                        db_for_worker
+                            .delete_content_artifact(ContentArtifactMutationRequest {
+                                file_id: "pdf-run-cancel-file".into(),
+                                expected_revision: 1,
+                                confirmed: true,
+                            })
+                            .unwrap();
                     }
                 }
             };
@@ -5535,13 +5671,24 @@ mod tests {
             PublicationRace::ExtractorCancel => ("failed", "content_extractor_cancelled"),
             PublicationRace::RunCancel => ("cancelled", "content_run_cancelled"),
             PublicationRace::PolicyRevoked => ("stale", "content_scope_stale_or_blocked"),
+            PublicationRace::Superseded => ("stale", "content_item_superseded"),
+            PublicationRace::Deleted => ("stale", "content_artifact_deleted"),
         };
         assert_eq!(item_status, expected_status);
         assert_eq!(error_code.as_deref(), Some(expected_reason));
         assert_eq!(running_items, 0);
         assert_eq!(run_in_progress, 0);
-        assert_eq!(artifacts, 0);
-        assert_eq!(fts, 0);
+        if matches!(race, PublicationRace::Superseded) {
+            assert_eq!((artifacts, fts), (1, 1));
+            let hit = db
+                .get_content_artifact("pdf-run-cancel-file")
+                .unwrap()
+                .unwrap();
+            assert_eq!(hit.revision, 1);
+            assert_ne!(hit.last_run_id.as_deref(), Some("pdf-run-cancel-run"));
+        } else {
+            assert_eq!((artifacts, fts), (0, 0));
+        }
         drop(conn);
         drop(db);
         let _ = std::fs::remove_file(db_path);
@@ -5737,7 +5884,7 @@ mod tests {
         let objects = [
             "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>".to_string(),
             format!(
                 "<< /Length {} >>\nstream\n{}endstream",
                 stream.len(),
@@ -5786,9 +5933,10 @@ mod tests {
 
     #[test]
     fn office_xml_entities_comments_and_malformed_input_fail_closed() {
-        let parsed = parse_xml_text(b"<root>A &amp; B<!-- bounded comment --></root>").unwrap();
+        let parsed =
+            parse_xml_text(b"<root><w:t>A &amp; B</w:t><!-- bounded comment --></root>").unwrap();
         assert!(parsed.contains('A') && parsed.contains('&') && parsed.contains('B'));
-        assert!(parsed.contains("bounded comment"));
+        assert!(!parsed.contains("bounded comment"));
         assert!(parse_xml_text(b"<root><child>").is_err());
     }
 
@@ -5798,7 +5946,9 @@ mod tests {
         writer
             .start_file("word/document.xml", SimpleFileOptions::default())
             .unwrap();
-        writer.write_all(b"<root>safe document</root>").unwrap();
+        writer
+            .write_all(b"<root><w:t>safe document</w:t></root>")
+            .unwrap();
         let valid = writer.finish().unwrap().into_inner();
         let central = valid.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
         let mut invalid_name = valid.clone();
@@ -5863,7 +6013,7 @@ mod tests {
     fn rustsec_office_symlink_permissions_and_unsafe_decoys_have_no_path_authority() {
         let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
         for (name, payload) in [
-            ("word/document.xml", "<root>safe document</root>"),
+            ("word/document.xml", "<root><w:t>safe document</w:t></root>"),
             ("../escape.xml", "<root>outside decoy</root>"),
             ("/absolute.xml", "<root>absolute decoy</root>"),
         ] {
@@ -5991,7 +6141,10 @@ mod tests {
             Err(DbError::Validation(code)) if code == "content_office_xml_depth_limit_exceeded"
         ));
 
-        let oversized_text = format!("<root>{}</root>", "x".repeat(OFFICE_MAX_TEXT_BYTES));
+        let oversized_text = format!(
+            "<root><w:t>{}X</w:t></root>",
+            "x".repeat(OFFICE_MAX_TEXT_BYTES)
+        );
         assert!(matches!(
             parse_xml_text(oversized_text.as_bytes()),
             Err(DbError::Validation(code)) if code == "content_office_text_limit_exceeded"
@@ -6599,6 +6752,17 @@ mod tests {
     }
 
     impl AIProvider for CountingProvider {
+        fn chat_json_with_dispatch(
+            &self,
+            request: AIChatRequest,
+            cancelled: &dyn Fn() -> bool,
+            dispatch: Option<&crate::ai::provider::ChatDispatch<'_>>,
+        ) -> Result<String, crate::ai::provider::AIProviderError> {
+            if cancelled() || dispatch.is_some_and(|allow| !allow(&mut || {})) {
+                return Err(crate::ai::provider::AIProviderError::new("denied"));
+            }
+            self.chat_json(request)
+        }
         fn chat_json(
             &self,
             _request: AIChatRequest,
@@ -6799,6 +6963,144 @@ mod tests {
                 ],
             )
             .unwrap();
+    }
+
+    #[test]
+    fn provider_preview_cannot_be_confirmed_for_a_different_destination() {
+        let (db, db_path, root, _, _, item_id, file_id) =
+            provider_settings_fixture("preview-destination");
+        let root_id: String = db
+            .conn()
+            .unwrap()
+            .query_row(
+                "SELECT root_id FROM content_run_items WHERE id=?1",
+                [&item_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let request = ContentPreviewRequest {
+            version: CONTENT_VERSION,
+            request_id: "destination-preview".into(),
+            scope: FileLibraryScopeV2::Roots {
+                scan_root_ids: vec![root_id.clone()],
+            },
+            selection_file_ids: vec![file_id],
+            mode: "understand".into(),
+            expected_library_revision: current_library_revision(&db.conn().unwrap()).unwrap(),
+            expected_policy_revisions: vec![ContentPolicyRevisionRequest {
+                root_id,
+                root_revision: 1,
+                policy_revision: 1,
+            }],
+            provider_mode: "existing_interactive_provider".into(),
+        };
+        let local = ContentPreviewRequest {
+            mode: "local".into(),
+            provider_mode: "none".into(),
+            ..request.clone()
+        };
+        let before = db.preview_content(request.clone()).unwrap();
+        assert_eq!(before.supported_count, 1);
+        let extraction = db.preview_content(local.clone()).unwrap();
+        let mut settings = crate::ai::settings::stored_ai_settings(&db)
+            .unwrap()
+            .unwrap();
+        settings.base_url = "https://provider.example.invalid".into();
+        overwrite_ai_settings_for_test(&db, &settings);
+        let after = db.preview_content(request.clone()).unwrap();
+        assert_eq!(before.provider_destination, Some("local"));
+        assert_eq!(after.provider_destination, Some("cloud"));
+        assert_eq!(extraction.provider_destination, None);
+        settings.model = "different-model".into();
+        overwrite_ai_settings_for_test(&db, &settings);
+        let changed_model = db.preview_content(request.clone()).unwrap();
+        assert_eq!(changed_model.provider_destination, Some("cloud"));
+        assert_ne!(after.preview_fingerprint, changed_model.preview_fingerprint);
+        assert_eq!(
+            extraction.preview_fingerprint,
+            db.preview_content(local).unwrap().preview_fingerprint
+        );
+        assert_ne!(before.preview_fingerprint, after.preview_fingerprint);
+        let error = db
+            .start_content_run(StartContentRunRequest {
+                version: request.version,
+                request_id: request.request_id,
+                scope: request.scope,
+                selection_file_ids: request.selection_file_ids,
+                mode: request.mode,
+                expected_library_revision: request.expected_library_revision,
+                expected_policy_revisions: request.expected_policy_revisions,
+                provider_mode: request.provider_mode,
+                preview_fingerprint: before.preview_fingerprint,
+                confirmed: true,
+            })
+            .unwrap_err();
+        assert!(matches!(error, DbError::Validation(reason)
+            if reason == "content_preview_confirmation_or_revision_required"));
+        assert_eq!(
+            db.conn()
+                .unwrap()
+                .query_row("SELECT count(*) FROM content_runs", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        cleanup_provider_settings_fixture(db, db_path, root);
+    }
+
+    #[test]
+    fn provider_settings_change_after_dispatch_cannot_publish_old_advice() {
+        let (db, db_path, root, run_id, artifact_id, item_id, file_id) =
+            provider_settings_fixture("changed-after-dispatch");
+        let run = db.claim_provider_phase(&run_id, 1).unwrap();
+        let claim = db
+            .claim_provider_item(&run_id, &artifact_id, &run)
+            .unwrap()
+            .unwrap();
+        let artifact = UnderstandingArtifact {
+            id: artifact_id.clone(),
+            file_id,
+            revision: 1,
+            status: "current".into(),
+            root_id: Some(claim.root_id.clone()),
+            source_hash: claim.source_hash.clone(),
+            raw_text: None,
+            risk_level: "Normal".into(),
+        };
+        let current = || {
+            Database::provider_dispatch_is_current(
+                &db.conn().unwrap(),
+                &run_id,
+                &run,
+                &claim,
+                &artifact,
+                &claim.settings_revision,
+            )
+            .unwrap()
+        };
+        assert!(current());
+        let settings = get_ai_settings_for_db(&db).unwrap();
+        let mut changed = settings.clone();
+        changed.base_url = "https://another.example".into();
+        overwrite_ai_settings_for_test(&db, &changed);
+        assert!(!current());
+        let envelope = ContentModelEnvelopeV1 {
+            summary: "unauthorized result".into(),
+            keywords: vec![],
+            language: None,
+            warnings: vec![],
+        };
+        let result =
+            db.publish_provider_result(&run_id, &run, &claim, &artifact, &envelope, &settings);
+        assert_eq!(
+            content_error_code(&result.unwrap_err()),
+            "content_provider_configuration_changed"
+        );
+        let state:(String,Option<String>)=db.conn().unwrap().query_row(
+          "SELECT i.provider_status,a.provider_kind FROM content_run_items i JOIN content_artifacts a ON a.id=i.artifact_id WHERE i.id=?1",
+          [item_id],|row|Ok((row.get(0)?,row.get(1)?))).unwrap();
+        assert_eq!(state, ("stale".into(), None));
+        cleanup_provider_settings_fixture(db, db_path, root);
     }
 
     #[test]
@@ -7416,6 +7718,17 @@ mod tests {
     }
 
     #[test]
+    fn legacy_docx_recovery_scrubs_fts_and_rebuilds_only_with_consent() {
+        check_unreferenced_recovery(
+            "docx",
+            "docx",
+            EXTRACTOR_VERSION,
+            DOCX_VERSION,
+            include_bytes!("../tests/fixtures/content-s07/sample.docx"),
+        );
+    }
+
+    #[test]
     fn legacy_xlsx_recovery_scrubs_fts_and_rebuilds_only_with_consent() {
         check_unreferenced_recovery(
             "xlsx",
@@ -7439,13 +7752,18 @@ mod tests {
 
     #[test]
     fn legacy_pdf_recovery_scrubs_fts_and_rebuilds_only_with_consent() {
-        check_unreferenced_recovery(
-            "pdf",
-            "pdf_text",
-            EXTRACTOR_VERSION,
-            PDF_VERSION,
-            include_bytes!("../tests/fixtures/content-s07/sample.pdf"),
-        );
+        for legacy in [
+            "content-pdf-xref-pages-v3",
+            "content-pdf-visible-advances-v4",
+        ] {
+            check_unreferenced_recovery(
+                "pdf",
+                "pdf_text",
+                legacy,
+                PDF_VERSION,
+                include_bytes!("../tests/fixtures/content-s07/sample.pdf"),
+            );
+        }
     }
 
     fn check_unreferenced_recovery(
@@ -7531,6 +7849,21 @@ mod tests {
     }
 
     #[test]
+    fn content_cursor_rejects_non_hex_text_and_round_trips_unicode_ids() {
+        let cursor = encode_content_cursor(2, "query", "scope", 17, "資料");
+        let decoded = decode_content_cursor(&cursor, "query", "scope", 2).unwrap();
+        assert_eq!(decoded.id, "資料");
+        assert_eq!(decoded.updated_at, 17);
+        let (prefix, _) = cursor.rsplit_once(':').unwrap();
+        for malformed in ["資料", "0", "+a", "0g"] {
+            assert!(matches!(
+                decode_content_cursor(&format!("{prefix}:{malformed}"), "query", "scope", 2),
+                Err(DbError::Validation(reason)) if reason == "content_cursor_invalid"
+            ));
+        }
+    }
+
+    #[test]
     fn content_search_stale_cursor_and_scoped_purge_are_fail_closed() {
         let db_path = std::env::temp_dir().join(format!(
             "zen-content-scope-{}.sqlite3",
@@ -7608,7 +7941,7 @@ mod tests {
         // Only retained body text contains the term. Both roots have hits.
         db.conn().unwrap().execute_batch(
             "UPDATE content_scope_policies SET raw_retention_mode='bounded', raw_retention_chars=128;
-             UPDATE content_artifacts SET text_retained=1, raw_text='Body research excerpt';
+             UPDATE content_artifacts SET text_retained=1, created_at=unixepoch(), raw_text='Body research excerpt';
              INSERT INTO content_artifact_fts(artifact_id, summary, raw_text)
              SELECT id, summary, raw_text FROM content_artifacts;",
         ).unwrap();
@@ -7625,6 +7958,19 @@ mod tests {
             })
             .unwrap()
         };
+        // A delayed/failed cleanup must never advertise expired raw text.
+        db.conn()
+            .unwrap()
+            .execute(
+                "UPDATE content_artifacts SET created_at=unixepoch()-?1",
+                [retention::RAW_TTL],
+            )
+            .unwrap();
+        assert!(lookup().artifacts.is_empty());
+        db.conn()
+            .unwrap()
+            .execute("UPDATE content_artifacts SET created_at=unixepoch()", [])
+            .unwrap();
         let req = ContentArtifactPageRequest {
             query: "research".into(),
             scope: scope.clone(),
@@ -7896,6 +8242,15 @@ mod tests {
             .unwrap()
             .execute_batch("DROP TRIGGER task08_abort_purge;")
             .unwrap();
+        // Health gates extraction, never removal of already stored data.
+        db.conn()
+            .unwrap()
+            .execute(
+                "UPDATE scan_roots SET enabled=0 WHERE id='purge-root-a'",
+                [],
+            )
+            .unwrap();
+        let library_revision = current_library_revision(&db.conn().unwrap()).unwrap();
         let purged = db
             .purge_content_scope(PurgeContentScopeRequest {
                 version: CONTENT_VERSION,
@@ -8036,17 +8391,21 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap();
+        let first = db.get_content_scope_policy(root_id).unwrap();
+        assert_eq!(
+            (first.root_revision, first.policy_revision),
+            (root_revision, 0)
+        );
         db.set_content_scope_policy(SetContentScopePolicyRequest {
             version: CONTENT_VERSION,
             root_id: root_id.into(),
-            expected_root_revision: root_revision,
-            expected_policy_revision: 0,
+            expected_root_revision: first.root_revision,
+            expected_policy_revision: first.policy_revision,
             confirmed: true,
             policy: ContentScopePolicyDto {
-                root_revision,
                 enabled: true,
                 local_allowed: true,
-                ..default_policy(root_id, 1)
+                ..first
             },
         })
         .unwrap();

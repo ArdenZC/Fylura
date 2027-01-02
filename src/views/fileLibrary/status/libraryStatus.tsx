@@ -26,7 +26,7 @@ export function librarySelectionSize(
 export function libraryResultLabels(source: LibrarySourceOwner, t: Translator) {
   const selectionLabel = source.selection?.kind === "all_matching"
     ? replaceCopy(t("librarySelectionAll"), {
-      count: source.totalCount === null ? t("libraryCountPending") : source.totalCount.toLocaleString(),
+      count: librarySelectionCount(source)?.toLocaleString() ?? t("libraryCountPending"),
       excluded: source.selection.excludedFileIds.length.toLocaleString()
     })
     : source.selectedIds.size
@@ -53,6 +53,7 @@ export function libraryResultLabels(source: LibrarySourceOwner, t: Translator) {
 export function librarySelectionCount(source: LibrarySourceOwner): number | null {
   if (source.selection === null) return 0;
   if (source.selection.kind === "explicit") return source.selection.fileIds.length;
+  if (source.selectionSummary) return source.selectionSummary.count;
   if (source.totalCount === null) return null;
   return Math.max(0, source.totalCount - source.selection.excludedFileIds.length);
 }

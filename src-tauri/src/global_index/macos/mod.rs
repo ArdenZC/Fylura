@@ -238,7 +238,84 @@ impl MacosSpotlightProvider {
             );
             trace_native_qa_phase("provider.start_watchers.fsevents_spawn", "end");
         }
+        drop(fsevents_slot);
+        // A worker thread exists before its native query or stream does.
+        // Keep the handles on a timeout until bounded stop/join can prove exit.
+        if let Err(error) = self.verify_subscriptions() {
+            self.baseline_established.store(false, Ordering::Release);
+            self.watcher_stop_pending.store(true, Ordering::Release);
+            self.stop_watchers()?;
+            return Err(error);
+        }
         trace_native_qa_phase("provider.start_watchers", "end");
+        Ok(())
+    }
+
+    fn verify_subscriptions(&self) -> Result<(), GlobalIndexError> {
+        let mut spotlight = self
+            .spotlight_watcher
+            .lock()
+            .map_err(|_| GlobalIndexError::Provider("macos_spotlight_lock_poisoned".into()))?;
+        let mut stream = self
+            .fsevents_watcher
+            .lock()
+            .map_err(|_| GlobalIndexError::Provider("macos_fsevents_lock_poisoned".into()))?;
+        let query = spotlight
+            .as_mut()
+            .ok_or_else(|| GlobalIndexError::Provider("macos_spotlight_missing".into()))?;
+        let events = stream
+            .as_mut()
+            .ok_or_else(|| GlobalIndexError::Provider("macos_fsevents_missing".into()))?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        for (slot, name) in [
+            (&mut query.starting, "macos_spotlight"),
+            (&mut events.starting, "macos_fsevents"),
+        ] {
+            if let Some(signal) = slot.as_ref() {
+                signal
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .map_err(|_| {
+                        GlobalIndexError::Provider(format!("{name}_registration_unconfirmed"))
+                    })?;
+                *slot = None;
+            }
+        }
+        if query.finished() {
+            return Err(GlobalIndexError::Provider(
+                "macos_spotlight_inactive".into(),
+            ));
+        }
+        if events.finished() {
+            return Err(GlobalIndexError::Provider("macos_fsevents_inactive".into()));
+        }
+        if self.stopped.load(Ordering::Acquire) {
+            return Err(GlobalIndexError::Paused);
+        }
+        Ok(())
+    }
+
+    fn verify_collection(
+        &self,
+        sink: &mut dyn GlobalIndexSink,
+        volume_id: &str,
+    ) -> Result<(), GlobalIndexError> {
+        if let Err(error) = self.verify_subscriptions() {
+            self.baseline_established.store(false, Ordering::Release);
+            return Err(Self::report_native_error(
+                sink,
+                volume_id,
+                &error.to_string(),
+            )?);
+        }
+        let mut pending = self
+            .pending
+            .lock()
+            .map_err(|_| GlobalIndexError::Provider("macos_pending_poisoned".into()))?;
+        if let Some(error) = pending.last_error.take() {
+            self.baseline_established.store(false, Ordering::Release);
+            drop(pending);
+            return Err(Self::report_native_error(sink, volume_id, &error)?);
+        }
         Ok(())
     }
 
@@ -354,6 +431,7 @@ impl MacosSpotlightProvider {
                         sink.mark_volume_entries_stale(volume_id)?;
                         self.clear_known_entries();
                         let summary = self.stream_spotlight_entries(sink, volume_id, cancel)?;
+                        self.verify_collection(sink, volume_id)?;
                         Self::record_collection_state(sink, volume_id, summary)?;
                     }
                     PendingChange::Stale(id) => {
@@ -365,6 +443,7 @@ impl MacosSpotlightProvider {
                         self.remember_entries(batch);
                     }
                     PendingChange::Checkpoint(id) => {
+                        self.verify_collection(sink, volume_id)?;
                         sink.checkpoint(volume_id, None, Some(&id.to_string()))?;
                     }
                 }
@@ -512,6 +591,7 @@ impl GlobalIndexProvider for MacosSpotlightProvider {
         let summary = self.stream_spotlight_entries(sink, &source.volume.id, cancel)?;
         trace_native_qa_phase("provider.initial_index.stream_spotlight", "end");
         trace_native_qa_phase("provider.initial_index.record_state", "begin");
+        self.verify_collection(sink, &source.volume.id)?;
         Self::record_collection_state(sink, &source.volume.id, summary)?;
         trace_native_qa_phase("provider.initial_index.record_state", "end");
         self.baseline_established.store(true, Ordering::Release);
@@ -546,7 +626,8 @@ impl GlobalIndexProvider for MacosSpotlightProvider {
             let error = error.to_string();
             return Err(Self::report_native_error(sink, &source.volume.id, &error)?);
         }
-        self.apply_pending(&source.volume.id, sink, cancel)
+        self.apply_pending(&source.volume.id, sink, cancel)?;
+        self.verify_collection(sink, &source.volume.id)
     }
 
     fn requires_background_admission(&self, _source: &GlobalSourceDescriptor) -> bool {
@@ -796,6 +877,18 @@ mod tests {
                 Some(expected_status)
             );
         }
+    }
+
+    #[test]
+    fn missing_subscriptions_reject_collection_before_ready() {
+        let provider = MacosSpotlightProvider::new();
+        let mut sink = RecordingSink::default();
+        assert!(provider.verify_collection(&mut sink, "volume").is_err());
+        assert_eq!(
+            sink.statuses.last().unwrap().1,
+            INDEX_STATUS_SPOTLIGHT_UNAVAILABLE
+        );
+        assert!(!provider.baseline_established.load(Ordering::Acquire));
     }
 
     #[test]

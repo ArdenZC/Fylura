@@ -22,62 +22,97 @@ pub(crate) fn apply_source_fingerprint(
     log.source_full_hash = fingerprint.full_hash.clone();
 }
 
-/// A successful handle-relative move already verified the digest before
-/// releasing the claim. Bind the destination to that object on both immediate
-/// and batch finalization. A later occupant must never acquire Undo rights.
-pub(super) fn bind_moved_file(log: &mut OperationLogDto, path: &Path) -> bool {
-    if !cfg!(windows)
-        || !matches!(
-            log.operation_type.as_str(),
-            "rename" | "move" | "move_rename" | "move_to_trash"
-        )
-        || log.source_full_hash.is_none()
-        || log.source_size.is_none()
-        || log.source_modified_ns.is_none()
-        || [
-            log.source_platform_file_id.as_deref(),
-            log.source_platform_volume_id.as_deref(),
-        ]
-        .iter()
-        .any(|id| id.is_none_or(|v| v.is_empty() || v == "0"))
+pub(super) fn bind_publication(
+    log: &mut OperationLogDto,
+    receipt: &crate::fs_safety::PublishedObjectReceipt,
+) -> Result<(), crate::fs_safety::AtomicMoveError> {
+    use crate::fs_safety::AtomicMoveError::TargetCommittedIdentityMismatch as Changed;
+    let identity = &receipt.identity;
+    let path = Path::new(&log.path_after);
+    let check = || {
+        let current = file_namespace_fingerprint(path).map_err(|_| Changed)?;
+        if current.platform_file_id != identity.platform_file_id
+            || current.platform_volume_id != identity.platform_volume_id
+            || (!receipt.is_directory
+                && (current.size != identity.size || current.modified_ns != identity.modified_ns))
+        {
+            return Err(Changed);
+        }
+        Ok(())
+    };
+    check()?;
+    let hash = if receipt.is_directory
+        && matches!(log.operation_type.as_str(), "move" | "copy" | "duplicate")
     {
-        return false;
-    }
-    if let Ok(current) = file_namespace_fingerprint(path) {
-        // Cross-volume publication needs its own independent copy proof.
-        if current.platform_volume_id != log.source_platform_volume_id
-            && log.operation_type != "rename"
-            && log.target_platform_volume_id != log.source_platform_volume_id
-        {
-            return false;
-        }
-        if current.platform_volume_id == log.source_platform_volume_id
-            && current.platform_file_id == log.source_platform_file_id
-            && Some(current.size) == log.source_size
-            && current.modified_ns.map(|ns| ns.to_string()) == log.source_modified_ns
-            && log
-                .target_platform_file_id
-                .as_ref()
-                .is_none_or(|id| Some(id) == current.platform_file_id.as_ref())
-            && log
-                .target_platform_volume_id
-                .as_ref()
-                .is_none_or(|id| Some(id) == current.platform_volume_id.as_ref())
-        {
-            log.target_platform_file_id = current.platform_file_id;
-            log.target_platform_volume_id = current.platform_volume_id;
-            log.target_full_hash.clone_from(&log.source_full_hash);
-            return true;
-        }
-    }
+        let tree =
+            crate::file_ops::manual_transfer::directory_tree_snapshot(path).map_err(|_| Changed)?;
+        check()?;
+        Some(
+            crate::file_ops::manual_transfer::encode_directory_tree_journal_fingerprint(&tree)
+                .ok_or(Changed)?,
+        )
+    } else {
+        identity
+            .full_hash
+            .clone()
+            .or_else(|| log.source_full_hash.clone())
+    };
+    log.target_platform_file_id
+        .clone_from(&identity.platform_file_id);
+    log.target_platform_volume_id
+        .clone_from(&identity.platform_volume_id);
+    log.target_full_hash = hash;
+    Ok(())
+}
+
+pub(super) fn requires_publication(log: &OperationLogDto) -> bool {
+    matches!(
+        log.operation_type.as_str(),
+        "rename"
+            | "move"
+            | "move_rename"
+            | "move_to_trash"
+            | "move_empty_directory_to_trash"
+            | "copy"
+            | "duplicate"
+    )
+}
+
+pub(super) fn reject_publication(log: &mut OperationLogDto) {
     log.status = "manual_review".into();
     log.can_undo = false;
     log.can_restore = false;
     log.operation_phase = "target_committed".into();
-    log.error_message = Some(
-        "target_committed_identity_mismatch: moved object changed before journal finalization"
-            .into(),
-    );
+    log.error_message = Some("target_committed_identity_mismatch: publication changed or missing before journal finalization".into());
+}
+
+/// The path may disprove a receipt but cannot supply one.
+pub(super) fn bind_moved_file(log: &mut OperationLogDto, path: &Path) -> bool {
+    if !requires_publication(log) {
+        return false;
+    }
+    let copy = matches!(log.operation_type.as_str(), "copy" | "duplicate");
+    let valid = file_namespace_fingerprint(path).is_ok_and(|current| {
+        current.platform_file_id.is_some()
+            && current.platform_volume_id.is_some()
+            && current.platform_file_id == log.target_platform_file_id
+            && current.platform_volume_id == log.target_platform_volume_id
+            && (!copy
+                || (Some(current.size) == log.source_size
+                    && current.modified_ns.map(|v| v.to_string()) == log.source_modified_ns))
+            && (copy
+                || log.source_full_hash.is_none()
+                || current.platform_file_id != log.source_platform_file_id
+                || current.platform_volume_id != log.source_platform_volume_id
+                // A recovered Copy deliberately has no original mtime for the
+                // independent destination. Prove its recorded bytes instead.
+                || (log.source_modified_ns.is_none() && journal_target_identity_matches(log,path)==Ok(true))
+                || (Some(current.size) == log.source_size
+                    && current.modified_ns.map(|v| v.to_string()) == log.source_modified_ns))
+    });
+    if !valid {
+        reject_publication(log);
+    }
     true
 }
 
@@ -90,11 +125,20 @@ pub(crate) fn apply_target_fingerprint(
     log.target_full_hash = fingerprint.full_hash.clone();
 }
 
-/// Refresh the two durable identities that make a completed replacement
-/// restorable. `source_*` is the object published at `path_after`, while
-/// `target_*` is the retained old destination at the deterministic backup
-/// path. The pre-commit source proof remains in the claim fields and source
-/// claim path, so no additional journal columns are required.
+// Replacement keeps the backup in target_* and the input claim in claim_*.
+// source_* is the live replacement consumed by Undo on a completed operation.
+pub(super) fn bind_replacement_receipt(
+    log: &mut OperationLogDto,
+    receipt: &crate::fs_safety::PublishedObjectReceipt,
+) {
+    let id = &receipt.identity;
+    log.source_platform_volume_id
+        .clone_from(&id.platform_volume_id);
+    log.source_platform_file_id.clone_from(&id.platform_file_id);
+    log.source_size = Some(id.size);
+    log.source_modified_ns = id.modified_ns.map(|ns| ns.to_string());
+}
+
 pub(crate) fn refresh_replacement_journal_identities(
     log: &mut OperationLogDto,
 ) -> Result<(), String> {
@@ -109,29 +153,16 @@ pub(crate) fn refresh_replacement_journal_identities(
         Path::new(&log.path_after),
     );
     replacement_backup_identity_result(log, &backup_path).map_err(|failure| failure.message())?;
-    let copy_replacement = is_copy_replacement_log(log);
-    let same_volume_move =
-        !copy_replacement && restore_volume_relation(log) == RestoreVolumeRelation::SameVolume;
-    if !copy_replacement && !cfg!(target_os = "macos") && !same_volume_move {
-        return Ok(());
-    }
-    let published = file_namespace_fingerprint(Path::new(&log.path_after))
+    let current = file_namespace_fingerprint(Path::new(&log.path_after))
         .map_err(|error| format!("published replacement identity unavailable: {error}"))?;
-    if cfg!(windows)
-        && (log.claim_platform_file_id.is_none()
-            || log.claim_platform_volume_id.is_none()
-            || log.claim_platform_file_id != published.platform_file_id
-            || log.claim_platform_volume_id != published.platform_volume_id)
+    if log.source_platform_file_id.is_none()
+        || log.source_platform_volume_id.is_none()
+        || log.source_platform_file_id != current.platform_file_id
+        || log.source_platform_volume_id != current.platform_volume_id
+        || Some(current.size) != log.source_size
+        || current.modified_ns.map(|ns| ns.to_string()) != log.source_modified_ns
     {
-        return Err("published replacement no longer matches the claimed source".into());
-    }
-    if !copy_replacement && !cfg!(target_os = "macos") {
-        return Ok(());
-    }
-    let expected_copy_hash = log.source_full_hash.clone();
-    apply_source_fingerprint(log, &published);
-    if copy_replacement {
-        log.source_full_hash = expected_copy_hash;
+        return Err("published replacement no longer matches the verified publication".into());
     }
     Ok(())
 }
@@ -492,6 +523,9 @@ pub(crate) fn operation_phase_for_log(log: &OperationLogDto) -> &'static str {
         return "completed";
     }
     match log.operation_phase.as_str() {
+        // The completed notification follows publication. Its own durable
+        // write can fail, leaving a real destination requiring inspection.
+        "completed" if log.status == "manual_review" => "target_committed",
         "prepared" => "prepared",
         "source_claimed" => "source_claimed",
         "copying" => "copying",

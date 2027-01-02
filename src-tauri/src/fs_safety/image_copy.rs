@@ -92,6 +92,47 @@ mod tests {
     use super::*;
     use std::fs;
 
+    #[cfg(windows)]
+    #[test]
+    fn image_copy_protects_verified_output_until_publication() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(".tmp-tests")
+            .join(format!("image-writer-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let source = root.join("source.png");
+        fs::write(&source, b"original").unwrap();
+        let parent = VerifiedDirectory::open_existing(&root).unwrap();
+        let mut write_error = None;
+        let result = publish_image_copy(
+            &source,
+            &parent,
+            OsStr::new("result.png"),
+            b"encoded",
+            None,
+            || {
+                let stage = fs::read_dir(&root)
+                    .unwrap()
+                    .map(Result::unwrap)
+                    .find(|entry| {
+                        entry
+                            .file_name()
+                            .to_string_lossy()
+                            .starts_with(".fylura-stage-")
+                    })
+                    .unwrap();
+                write_error = fs::write(stage.path(), b"changed").err();
+                true
+            },
+        );
+        drop(parent);
+        let output = fs::read(root.join("result.png")).unwrap();
+        assert_eq!(fs::read(&source).unwrap(), b"original");
+        fs::remove_dir_all(root).unwrap();
+        result.unwrap();
+        assert_eq!(write_error.unwrap().raw_os_error(), Some(32));
+        assert_eq!(output, b"encoded");
+    }
+
     #[test]
     fn image_copy_checks_cancellation_source_and_target_at_publication() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))

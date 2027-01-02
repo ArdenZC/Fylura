@@ -143,7 +143,7 @@ pub(crate) fn publish_image_copy(
     cancel: Option<&AtomicBool>,
     source_current: impl FnOnce() -> bool,
 ) -> Result<(), AtomicMoveError> {
-    let mut stage = StagingFile::create(parent, name)?;
+    let mut stage = StagingFile::protected(parent, name)?;
     stage.verified_identity = Some(super::image_copy::write_verified_png(
         &mut stage.handle,
         &stage.path,
@@ -168,6 +168,9 @@ pub(crate) fn publish_image_copy(
 }
 
 impl<'a> StagingFile<'a> {
+    // Fault-injection tests need a movable staging handle. Production files
+    // deny both writes and renames from creation through verification.
+    #[cfg(test)]
     fn create(
         parent: &'a VerifiedDirectory,
         target_name: &std::ffi::OsStr,
@@ -175,7 +178,27 @@ impl<'a> StagingFile<'a> {
         let name = unique_staging_name(target_name);
         let path = parent.path().join(&name);
         let handle = create_staging_handle(parent, &name).map_err(map_create_error)?;
-        Ok(Self {
+        Ok(Self::from_handle(parent, name, path, handle))
+    }
+
+    #[cfg(windows)]
+    fn protected(
+        parent: &'a VerifiedDirectory,
+        target_name: &std::ffi::OsStr,
+    ) -> Result<Self, AtomicMoveError> {
+        let name = unique_staging_name(target_name);
+        let path = parent.path().join(&name);
+        let handle = staging_handle(parent, &name, false, true).map_err(map_create_error)?;
+        Ok(Self::from_handle(parent, name, path, handle))
+    }
+
+    fn from_handle(
+        parent: &'a VerifiedDirectory,
+        name: OsString,
+        path: PathBuf,
+        handle: File,
+    ) -> Self {
+        Self {
             parent,
             name,
             path,
@@ -183,7 +206,7 @@ impl<'a> StagingFile<'a> {
             verified_identity: None,
             committed: false,
             retained: false,
-        })
+        }
     }
 
     fn sync_and_verify(
@@ -277,6 +300,22 @@ impl<'a> StagingFile<'a> {
             return Err(AtomicMoveError::StagingIdentityChanged);
         }
         Ok(())
+    }
+
+    fn report_publication(
+        &self,
+        observer: &mut Option<&mut super::PhaseObserver<'_>>,
+    ) -> Result<(), AtomicMoveError> {
+        let identity = self
+            .verified_identity
+            .clone()
+            .ok_or(AtomicMoveError::TargetCommittedIdentityMismatch)?;
+        super::PublishedObjectReceipt::emit(
+            observer,
+            identity,
+            super::AtomicMoveMethod::CrossVolumeCopyCommit,
+            false,
+        )
     }
 
     fn verify_committed(&self, cancel: Option<&AtomicBool>) -> Result<(), AtomicMoveError> {
@@ -444,9 +483,26 @@ pub(crate) fn copy_commit_source_preserving_path(
     } else if metadata.is_file() {
         let expected = match expected_identity {
             Some(expected) if expected.full_hash.is_some() => expected.clone(),
-            Some(_) | None => {
-                identity::capture_identity(source, cancel).map_err(map_identity_error)?
+            Some(expected) => {
+                // Enrich the approved namespace identity on the same handle.
+                // A replacement at the old path must never authorize itself.
+                let reader =
+                    cloud_metadata::open_transfer_content(source).map_err(AtomicMoveError::Io)?;
+                let opened =
+                    identity::capture_namespace_identity_from_handle(&reader, source, cancel)
+                        .map_err(map_identity_error)?;
+                if !identity::identity_matches(&without_content_identity(expected.clone()), &opened)
+                {
+                    return Err(AtomicMoveError::SourceChanged);
+                }
+                let current = identity::capture_identity_from_handle(&reader, source, cancel)
+                    .map_err(map_identity_error)?;
+                if !identity::identity_matches(expected, &current) {
+                    return Err(AtomicMoveError::SourceChanged);
+                }
+                current
             }
+            None => identity::capture_identity(source, cancel).map_err(map_identity_error)?,
         };
         copy_file_source_preserving_path(
             source,
@@ -555,12 +611,50 @@ fn copy_file_source_preserving_path(
         .sync()
         .map_err(|_| AtomicMoveError::TargetCommittedDurabilityUnknown)?;
     staging.verify_committed(cancel)?;
+    staging.report_publication(&mut observer)?;
     if let Some(observer) = observer {
         observer(crate::fs_safety::FileOperationEvent::Phase(
             "completed".to_string(),
         ))?;
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn guard_claim_writes(
+    claim: &SourceClaim,
+    cancel: Option<&AtomicBool>,
+) -> Result<File, AtomicMoveError> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    };
+    let guard = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL)
+        .open(claim.current_path())
+        .map_err(AtomicMoveError::Io)?;
+    let actual =
+        identity::capture_namespace_identity_from_handle(&guard, claim.current_path(), cancel)
+            .map_err(map_identity_error)?;
+    let expected = claim.expected_identity();
+    if actual.platform_volume_id.is_none()
+        || actual.platform_file_id.is_none()
+        || actual.platform_volume_id != expected.platform_volume_id
+        || actual.platform_file_id != expected.platform_file_id
+        || actual.size != expected.size
+        // A restore has the published file ID and digest, but not necessarily
+        // the timestamp of that copy. Require the full digest in that case.
+        // The write guard spans the stream hash check and source retirement.
+        || match expected.modified_ns {
+            Some(modified) => actual.modified_ns != Some(modified),
+            None => expected.full_hash.is_none(),
+        }
+    {
+        return Err(AtomicMoveError::SourceChanged);
+    }
+    Ok(guard)
 }
 
 pub(crate) fn copy_commit_claim(
@@ -615,7 +709,18 @@ pub(crate) fn copy_commit_claim(
     if let Err(error) = target_parent.ensure_unchanged() {
         return rollback_before_publish(claim, map_directory_error(error));
     }
-    let mut staging = match StagingFile::create(&target_parent, target_name) {
+    // Keep the claim readable but exclude other writers until its bound
+    // handle retires it. A pre-existing writer makes admission fail closed.
+    #[cfg(windows)]
+    let _source_guard = match guard_claim_writes(claim, cancel) {
+        Ok(guard) => guard,
+        Err(error) => return rollback_before_publish(claim, error),
+    };
+    #[cfg(windows)]
+    let stage = StagingFile::protected(&target_parent, target_name);
+    #[cfg(not(windows))]
+    let stage = StagingFile::create(&target_parent, target_name);
+    let mut staging = match stage {
         Ok(staging) => staging,
         Err(error) => return rollback_before_publish(claim, error),
     };
@@ -680,6 +785,7 @@ pub(crate) fn copy_commit_claim(
             return Err(AtomicMoveError::TargetCommittedIdentityMismatch);
         }
         staging.verify_committed(cancel)?;
+        staging.report_publication(&mut observer)?;
         crate::file_ops::measure_native_qa_copy_phase("source_claim_sync", || {
             claim
                 .sync()
@@ -746,6 +852,11 @@ pub(crate) fn copy_commit_claim(
                 ))
             })?;
         }
+        // The observer may have blocked on Journal I/O. Recheck both the
+        // retained handle and target binding after callbacks and cancellation.
+        staging
+            .verify_committed(cancel)
+            .map_err(|_| AtomicMoveError::TargetCommittedSourceCleanupPending)?;
         claim.delete_claim().map_err(|error| {
             AtomicMoveError::TargetCommittedSourceDeleteFailed(error.to_string())
         })?;
@@ -943,9 +1054,9 @@ fn copy_directory_claim(
         let staged_identity =
             identity::capture_identity(&staging.path, cancel).map_err(map_identity_error)?;
         progress.reset("publishing", None, None, &mut observer)?;
-        crate::file_ops::measure_native_qa_copy_phase("commit_publish", || {
+        let published = crate::file_ops::measure_native_qa_copy_phase("commit_publish", || {
             publish_staged_directory(
-                &staging.path,
+                &staging,
                 &target_parent,
                 target_name,
                 &staged_identity,
@@ -988,6 +1099,12 @@ fn copy_directory_claim(
         if target_digest.hash != source_before.hash {
             return Err(AtomicMoveError::TargetCommittedIdentityMismatch);
         }
+        super::PublishedObjectReceipt::emit(
+            &mut observer,
+            published,
+            super::AtomicMoveMethod::CrossVolumeCopyCommit,
+            true,
+        )?;
         claim
             .verify_current_identity(cancel)
             .map_err(|_| AtomicMoveError::TargetCommittedIdentityMismatch)?;
@@ -1162,9 +1279,9 @@ fn copy_directory_source_preserving_path(
     let staged_identity = identity::capture_namespace_identity_only(&staging.path, cancel)
         .map_err(map_identity_error)?;
     progress.reset("publishing", None, None, &mut observer)?;
-    crate::file_ops::measure_native_qa_copy_phase("commit_publish", || {
+    let published = crate::file_ops::measure_native_qa_copy_phase("commit_publish", || {
         publish_staged_directory(
-            &staging.path,
+            &staging,
             &target_parent,
             target_name,
             &staged_identity,
@@ -1194,6 +1311,12 @@ fn copy_directory_source_preserving_path(
             return Err(AtomicMoveError::TargetCommittedIdentityMismatch);
         }
     }
+    super::PublishedObjectReceipt::emit(
+        &mut observer,
+        published,
+        super::AtomicMoveMethod::CrossVolumeCopyCommit,
+        true,
+    )?;
     if let Some(observer) = observer {
         observer(crate::fs_safety::FileOperationEvent::Phase(
             "completed".to_string(),
@@ -1525,33 +1648,26 @@ impl StagingDirectory {
         parent.ensure_unchanged().map_err(map_directory_error)?;
         for _ in 0..4 {
             let name = OsString::from(format!(".fylura-stage-{}", uuid::Uuid::new_v4()));
-            let path = parent.path().join(name);
-            match fs::create_dir(&path) {
-                Ok(()) => {
-                    let verified = match VerifiedDirectory::open_existing(&path) {
-                        Ok(verified) => verified,
-                        Err(error) => {
-                            let _ = remove_owned_staging_tree(&path, None, true);
-                            return Err(map_directory_error(error));
-                        }
-                    };
-                    if let Err(error) = parent.ensure_unchanged() {
-                        let _ = remove_owned_staging_tree(
-                            &path,
-                            Some((&verified.identity().volume_id, &verified.identity().file_id)),
-                            true,
-                        );
-                        return Err(map_directory_error(error));
-                    }
-                    return Ok(Self {
-                        path,
+            // The creating handle owns the identity. Reopening the name alone
+            // must never confer cleanup or publication rights on a replacement.
+            match parent.create_child_directory(&name) {
+                Ok(verified) => {
+                    let stage = Self {
+                        path: verified.path().to_owned(),
                         root_volume_id: verified.identity().volume_id.clone(),
                         root_file_id: verified.identity().file_id.clone(),
                         published: false,
-                    });
+                    };
+                    parent.ensure_unchanged().map_err(map_directory_error)?;
+                    verified.ensure_unchanged().map_err(map_directory_error)?;
+                    return Ok(stage);
                 }
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(AtomicMoveError::Io(error)),
+                Err(super::PathGuardError::Io(error))
+                    if error.kind() == io::ErrorKind::AlreadyExists =>
+                {
+                    continue
+                }
+                Err(error) => return Err(map_directory_error(error)),
             }
         }
         Err(AtomicMoveError::Io(io::Error::new(
@@ -1568,7 +1684,6 @@ impl Drop for StagingDirectory {
             let _ = remove_owned_staging_tree(
                 &self.path,
                 Some((&self.root_volume_id, &self.root_file_id)),
-                true,
             );
         }
     }
@@ -2408,19 +2523,29 @@ fn ensure_windows_no_named_streams(path: &std::path::Path) -> Result<(), AtomicM
 
 #[cfg(windows)]
 fn publish_staged_directory(
-    stage_path: &std::path::Path,
+    stage: &StagingDirectory,
     target_parent: &VerifiedDirectory,
     target_name: &std::ffi::OsStr,
     expected: &identity::ExpectedFileIdentity,
     cancel: Option<&AtomicBool>,
-) -> Result<(), AtomicMoveError> {
+) -> Result<identity::ExpectedFileIdentity, AtomicMoveError> {
     use super::source_claim::ClaimedEntryKind;
+    let stage_path = &stage.path;
+    if expected.platform_volume_id.as_deref() != Some(stage.root_volume_id.as_str())
+        || expected.platform_file_id.as_deref() != Some(stage.root_file_id.as_str())
+    {
+        return Err(AtomicMoveError::StagingIdentityChanged);
+    }
     let source_parent_path = stage_path.parent().ok_or(AtomicMoveError::UnsafePath)?;
     let source_parent =
         VerifiedDirectory::open_existing(source_parent_path).map_err(map_directory_error)?;
     let handle = super::source_claim::open_source_handle(stage_path, ClaimedEntryKind::Directory)
         .map_err(map_claim_error)?
         .ok_or(AtomicMoveError::UnsafePath)?;
+    let opened = windows_handle_directory_identity(&handle)?;
+    if opened.volume_id != stage.root_volume_id || opened.file_id != stage.root_file_id {
+        return Err(AtomicMoveError::StagingIdentityChanged);
+    }
     let before = if expected.full_hash.is_some() || expected.sample_hash.is_some() {
         identity::capture_identity_from_handle(&handle, stage_path, cancel)
             .map_err(map_identity_error)?
@@ -2466,7 +2591,7 @@ fn publish_staged_directory(
     if is_cancelled(cancel) {
         return Err(AtomicMoveError::TargetCommittedSourceCleanupPending);
     }
-    Ok(())
+    Ok(after_handle)
 }
 
 #[cfg(windows)]
@@ -2485,30 +2610,27 @@ fn publish_identity_matches(
 fn remove_owned_staging_tree(
     path: &std::path::Path,
     expected_root: Option<(&str, &str)>,
-    root: bool,
 ) -> io::Result<()> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
     };
-    if root {
-        if let Some((volume_id, file_id)) = expected_root {
-            let identity = identity::capture_namespace_identity_only(path, None)
-                .map_err(|error| io::Error::other(error.to_string()))?;
-            if identity.platform_volume_id.as_deref() != Some(volume_id)
-                || identity.platform_file_id.as_deref() != Some(file_id)
-            {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "staging root identity changed",
-                ));
-            }
+    if let Some((volume_id, file_id)) = expected_root {
+        let identity = identity::capture_namespace_identity_only(path, None)
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        if identity.platform_volume_id.as_deref() != Some(volume_id)
+            || identity.platform_file_id.as_deref() != Some(file_id)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "staging root identity changed",
+            ));
         }
     }
     if metadata.is_dir() && !metadata_is_reparse_point(&metadata) {
         for entry in fs::read_dir(path)? {
-            remove_owned_staging_tree(&entry?.path(), None, false)?;
+            remove_owned_staging_tree(&entry?.path(), None)?;
         }
         clear_staging_readonly(path, &metadata)?;
         fs::remove_dir(path)
@@ -2657,15 +2779,16 @@ fn unique_staging_name(_target_name: &std::ffi::OsStr) -> OsString {
     OsString::from(format!(".fylura-stage-{}", uuid::Uuid::new_v4()))
 }
 
-#[cfg(windows)]
+#[cfg(all(test, windows))]
 fn create_staging_handle(parent: &VerifiedDirectory, name: &std::ffi::OsStr) -> io::Result<File> {
-    staging_handle(parent, name, false)
+    staging_handle(parent, name, false, false)
 }
 
 fn staging_handle(
     parent: &VerifiedDirectory,
     name: &std::ffi::OsStr,
     reopen: bool,
+    protect: bool,
 ) -> io::Result<File> {
     use std::{
         mem,
@@ -2727,7 +2850,7 @@ fn staging_handle(
             &mut io_status,
             std::ptr::null(),
             FILE_ATTRIBUTE_NORMAL,
-            if reopen {
+            if reopen || protect {
                 FILE_SHARE_READ
             } else {
                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
@@ -3155,6 +3278,56 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
+    fn publication_failure_preserves_claim_and_blocks_writers_before_retirement() {
+        let root = fixture("receipt-rejected");
+        let source = root.join("source.txt");
+        let target = root.join("target.txt");
+        fs::write(&source, b"bound object").unwrap();
+        let expected = identity::capture_identity(&source, None).unwrap();
+        let claim_path = source_claim::planned_claim_path(&source, "receipt").unwrap();
+        let mut claim =
+            source_claim::claim_source_at(&source, &expected, &claim_path, "receipt", None)
+                .unwrap();
+        let parent = VerifiedDirectory::open_existing(&root).unwrap();
+        let mut received = false;
+        let mut observer = |event| {
+            if let crate::fs_safety::FileOperationEvent::Published(receipt) = event {
+                received = true;
+                assert_eq!(
+                    receipt.method,
+                    crate::fs_safety::AtomicMoveMethod::CrossVolumeCopyCommit
+                );
+                assert_eq!(
+                    receipt.identity,
+                    identity::capture_identity(&target, None).unwrap()
+                );
+                assert_ne!(receipt.identity.platform_file_id, expected.platform_file_id);
+                for path in [&claim_path, &target] {
+                    assert!(OpenOptions::new().write(true).open(path).is_err());
+                }
+                return Err(AtomicMoveError::Io(io::Error::other(
+                    "injected journal failure",
+                )));
+            }
+            Ok(())
+        };
+        let result = copy_commit_claim(
+            &mut claim,
+            parent,
+            target.file_name().unwrap(),
+            None,
+            Some(&mut observer),
+        );
+        assert!(received);
+        assert!(result.unwrap_err().is_post_commit());
+        assert_eq!(fs::read(&claim_path).unwrap(), b"bound object");
+        assert_eq!(fs::read(&target).unwrap(), b"bound object");
+        drop(claim);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn copy_commit_reports_each_persistable_filesystem_phase_in_order() {
         let root = fixture("phases");
         let source_parent = root.join("source");
@@ -3234,7 +3407,8 @@ mod tests {
         let mut progress_events = Vec::new();
         let mut observer = |event: crate::fs_safety::FileOperationEvent| {
             match event {
-                crate::fs_safety::FileOperationEvent::CopySession(_) => {}
+                crate::fs_safety::FileOperationEvent::CopySession(_)
+                | crate::fs_safety::FileOperationEvent::Published(_) => {}
                 crate::fs_safety::FileOperationEvent::DurableRange(_)
                 | crate::fs_safety::FileOperationEvent::ReplacementPrepared { .. } => {
                     unreachable!()
@@ -3433,6 +3607,137 @@ mod tests {
                 .to_string_lossy()
                 .starts_with(".fylura-stage-")));
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn ordinary_file_copy_rejects_rebound_stage_writer_before_verification() {
+        let root = fixture("file-stage-writer");
+        let source = root.join("source");
+        let destination = root.join("destination");
+        fs::create_dir(&destination).unwrap();
+        fs::write(&source, b"original").unwrap();
+        let parent = VerifiedDirectory::open_existing(&destination).unwrap();
+        let expected = identity::capture_identity(&source, None).unwrap();
+        let mut blocked = None;
+        let mut observer = |event| {
+            if let crate::fs_safety::FileOperationEvent::Progress(progress) = event {
+                if progress.stage == "copying" && progress.processed_items == 1 && blocked.is_none()
+                {
+                    let stage = fs::read_dir(&destination)
+                        .unwrap()
+                        .next()
+                        .unwrap()
+                        .unwrap()
+                        .path();
+                    assert!(stage
+                        .file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .starts_with(".fylura-stage-"));
+                    blocked = Some(fs::write(stage, b"incoming").is_err());
+                }
+            }
+            Ok(())
+        };
+        copy_commit_source_preserving_path(
+            &source,
+            Some(&expected),
+            parent,
+            std::ffi::OsStr::new("published"),
+            None,
+            Some(&mut observer),
+        )
+        .unwrap();
+        assert_eq!(fs::read(&source).unwrap(), b"original");
+        assert_eq!(
+            fs::read(destination.join("published")).unwrap(),
+            b"original"
+        );
+        assert_eq!(blocked, Some(true));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn directory_copy_rejects_rebound_stage_after_verification() {
+        check_directory_stage_binding(false);
+    }
+
+    #[test]
+    fn directory_move_rejects_rebound_stage_even_with_matching_contents() {
+        check_directory_stage_binding(true);
+    }
+
+    fn check_directory_stage_binding(moving: bool) {
+        let root = fixture("directory-stage-binding");
+        let source = root.join("source");
+        let destination = root.join("destination");
+        let displaced = root.join("displaced");
+        fs::create_dir(&source).unwrap();
+        fs::create_dir(&destination).unwrap();
+        fs::write(source.join("data"), b"original").unwrap();
+        let parent = VerifiedDirectory::open_existing(&destination).unwrap();
+        let expected = identity::capture_namespace_identity_only(&source, None).unwrap();
+        let name = std::ffi::OsStr::new("published");
+        let point = if moving {
+            "publishing"
+        } else {
+            "verify_source"
+        };
+        let incoming = if moving { b"original" } else { b"incoming" };
+        let mut replacement = None;
+        let mut observer = |event| {
+            if let crate::fs_safety::FileOperationEvent::Progress(progress) = event {
+                if progress.stage == point && replacement.is_none() {
+                    let stage = fs::read_dir(&destination)
+                        .unwrap()
+                        .next()
+                        .unwrap()
+                        .unwrap()
+                        .path();
+                    assert!(stage
+                        .file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .starts_with(".fylura-stage-"));
+                    fs::rename(&stage, &displaced).unwrap();
+                    fs::create_dir(&stage).unwrap();
+                    fs::write(stage.join("data"), incoming).unwrap();
+                    replacement = Some(stage);
+                }
+            }
+            Ok(())
+        };
+        let result = if moving {
+            let claim_path = source_claim::planned_claim_path(&source, "stage-binding").unwrap();
+            let mut claim = source_claim::claim_source_at(
+                &source,
+                &expected,
+                &claim_path,
+                "stage-binding",
+                None,
+            )
+            .unwrap();
+            copy_commit_claim(&mut claim, parent, name, None, Some(&mut observer))
+        } else {
+            copy_commit_source_preserving_path(
+                &source,
+                Some(&expected),
+                parent,
+                name,
+                None,
+                Some(&mut observer),
+            )
+        };
+        let stage = replacement.expect("observer must have displaced the verified directory");
+        assert!(
+            matches!(result, Err(AtomicMoveError::StagingIdentityChanged)),
+            "{result:?}"
+        );
+        assert_eq!(fs::read(source.join("data")).unwrap(), b"original");
+        assert_eq!(fs::read(displaced.join("data")).unwrap(), b"original");
+        assert_eq!(fs::read(stage.join("data")).unwrap(), incoming);
+        assert!(!destination.join(name).exists());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

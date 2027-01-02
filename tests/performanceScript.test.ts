@@ -825,6 +825,34 @@ describe("performance profile and manifest contract", () => {
     expect(JSON.stringify(full.payload)).not.toContain("docs/");
   });
 
+  it("invalidates a fixture when the Schema 53 installer changes outside schema.rs", () => {
+    const before = createPerformanceFixtureIdentity({ profile: "full" });
+    for (const file of [
+      "schema_automation.rs",
+      "schema_automation_triggers.rs",
+      "schema_global_source_facts.rs",
+      "schema_global_source_facts.sql",
+      "queries/organization/one_off.rs",
+    ]) {
+      const relative = `src-tauri/src/db/${file}`;
+      expect(before.payload.inputs).toContainEqual({ path: relative, sha256: sha256File(relative) });
+    }
+
+    const ddl = path.resolve("src-tauri/src/db/schema_global_source_facts.sql");
+    const readFile = fs.readFileSync;
+    const mock = vi.spyOn(fs, "readFileSync").mockImplementation((file, options) => {
+      if (file === ddl) return Buffer.from("CREATE INDEX changed ON global_entries(id);");
+      return readFile(file, options);
+    });
+    try {
+      const changed = createPerformanceFixtureIdentity({ profile: "full" });
+      expect(changed.schemaVersion).toBe(before.schemaVersion);
+      expect(changed.fixtureCacheKey).not.toBe(before.fixtureCacheKey);
+    } finally {
+      mock.mockRestore();
+    }
+  });
+
   it("separates binary cache identities by profile and prepared target set", () => {
     const search = createPerformanceBuildIdentity({
       profile: "full",

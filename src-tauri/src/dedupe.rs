@@ -264,6 +264,14 @@ pub trait ContentHasher {
             .unwrap_or(0);
         Ok((hash, bytes))
     }
+
+    fn hash_observed_file(
+        &mut self,
+        path: &Path,
+        _expected: &PhysicalFileIdentity,
+    ) -> Result<(String, u64), DedupeError> {
+        self.hash_file_with_bytes(path)
+    }
 }
 
 pub struct Blake3ContentHasher;
@@ -275,6 +283,14 @@ impl ContentHasher for Blake3ContentHasher {
 
     fn hash_file_with_bytes(&mut self, path: &Path) -> Result<(String, u64), DedupeError> {
         hash_file_blake3_with_bytes(path)
+    }
+
+    fn hash_observed_file(
+        &mut self,
+        path: &Path,
+        expected: &PhysicalFileIdentity,
+    ) -> Result<(String, u64), DedupeError> {
+        hash_file_blake3_observed(path, expected)
     }
 }
 
@@ -438,12 +454,54 @@ fn run_durable_dedupe_inner(
     } else {
         requested_run.clone()
     };
-    let parent_scan_job_id = run.parent_scan_session_id.clone();
     let mut checkpoint = DedupeCheckpoint {
         phase: "collecting".to_string(),
         ..DedupeCheckpoint::default()
     };
-    emit_checkpoint(db, emitter, &mut run, &checkpoint)?;
+    match process_claimed_dedupe(
+        db,
+        emitter,
+        &mut run,
+        &mut checkpoint,
+        cancel_flag,
+        custom_hasher,
+        started_at,
+    ) {
+        Ok(summary) => Ok(summary),
+        Err(error) => {
+            // Cancellation may have won the DB write immediately before a
+            // checkpoint. Never acquire another worker's revision to finalize.
+            let failure = (!cancel_flag.load(Ordering::Acquire))
+                .then(|| (hash_error_code(&error), error.to_string()));
+            let Ok(final_run) = db.stop_dedupe_worker(
+                &run,
+                &checkpoint,
+                failure
+                    .as_ref()
+                    .map(|(code, message)| (*code, message.as_str())),
+            ) else {
+                return Err(error);
+            };
+            if final_run.status == "cancelled" {
+                emit_cancelled(emitter, &final_run, started_at)
+            } else {
+                Err(error)
+            }
+        }
+    }
+}
+
+fn process_claimed_dedupe(
+    db: &Database,
+    emitter: &impl DedupeEventEmitter,
+    run: &mut DedupeRunDto,
+    checkpoint: &mut DedupeCheckpoint,
+    cancel_flag: &Arc<AtomicBool>,
+    custom_hasher: Option<&mut dyn ContentHasher>,
+    started_at: Instant,
+) -> Result<DedupeSummary, DedupeError> {
+    let parent_scan_job_id = run.parent_scan_session_id.clone();
+    emit_checkpoint(db, emitter, run, checkpoint)?;
 
     let candidates = db.collect_dedupe_candidates(&run.scope)?;
     checkpoint.candidate_files = i64::try_from(candidates.len()).unwrap_or(i64::MAX);
@@ -456,13 +514,13 @@ fn run_durable_dedupe_inner(
     // known, so a scan cannot report a fake 100% content completion while it
     // is still hashing.
     checkpoint.total_bytes = 0;
-    emit_checkpoint(db, emitter, &mut run, &checkpoint)?;
+    emit_checkpoint(db, emitter, run, checkpoint)?;
 
     let mut by_subject = HashMap::<String, Vec<DurableCandidate>>::new();
     let mut identity_processed = 0_i64;
     for candidate in candidates {
         if should_cancel(db, &run.id, cancel_flag.as_ref())? {
-            return finish_cancelled(db, emitter, &run, checkpoint, started_at);
+            return finish_cancelled(db, emitter, run, checkpoint, started_at);
         }
         #[cfg(target_os = "macos")]
         let content_read_reason = {
@@ -479,7 +537,7 @@ fn run_durable_dedupe_inner(
             checkpoint.error_count += 1;
             record_dedupe_error(
                 db,
-                &mut run,
+                run,
                 Some(&candidate.file_id),
                 &candidate.path,
                 "capturing_identity",
@@ -488,7 +546,7 @@ fn run_durable_dedupe_inner(
             )?;
             checkpoint.processed_files = checkpoint.processed_files.saturating_add(1);
             if checkpoint.processed_files % 64 == 0 {
-                emit_checkpoint(db, emitter, &mut run, &checkpoint)?;
+                emit_checkpoint(db, emitter, run, checkpoint)?;
             }
             continue;
         }
@@ -539,7 +597,7 @@ fn run_durable_dedupe_inner(
                 )?;
                 record_dedupe_error(
                     db,
-                    &mut run,
+                    run,
                     Some(&candidate.file_id),
                     &candidate.path,
                     "capturing_identity",
@@ -550,7 +608,7 @@ fn run_durable_dedupe_inner(
         }
         checkpoint.processed_files = checkpoint.processed_files.saturating_add(1);
         if checkpoint.processed_files % 64 == 0 {
-            emit_checkpoint(db, emitter, &mut run, &checkpoint)?;
+            emit_checkpoint(db, emitter, run, checkpoint)?;
         }
     }
     checkpoint.candidate_physical_objects = i64::try_from(by_subject.len()).unwrap_or(i64::MAX);
@@ -561,7 +619,7 @@ fn run_durable_dedupe_inner(
         .map(|members| i64::try_from(members.len() - 1).unwrap_or(i64::MAX))
         .fold(0_i64, i64::saturating_add);
     checkpoint.phase = "capturing_identity".to_string();
-    emit_checkpoint(db, emitter, &mut run, &checkpoint)?;
+    emit_checkpoint(db, emitter, run, checkpoint)?;
 
     // Size filtering at the database boundary counts paths. Count independent
     // objects after alias collapse before spending any prehash I/O.
@@ -606,11 +664,18 @@ fn run_durable_dedupe_inner(
         } else if subject.size >= PREHASH_MIN_SIZE
             && copies_by_size.get(&subject.size).is_some_and(|&n| n > 1)
         {
-            match hash_file_prehash_with_identity(
+            if should_cancel(db, &run.id, cancel_flag.as_ref())? {
+                return finish_cancelled(db, emitter, run, checkpoint, started_at);
+            }
+            let sample = hash_file_prehash_with_identity(
                 &subject.path,
                 subject.size,
                 &subject.members[0].identity,
-            ) {
+            );
+            if should_cancel(db, &run.id, cancel_flag.as_ref())? {
+                return finish_cancelled(db, emitter, run, checkpoint, started_at);
+            }
+            match sample {
                 Ok((prehash, bytes_read)) => {
                     subject.prehash = prehash.clone();
                     prehash_io_bytes = prehash_io_bytes.saturating_add(bytes_read);
@@ -630,13 +695,13 @@ fn run_durable_dedupe_inner(
                             expected_revision: member.fingerprint.revision,
                         })
                         .collect::<Vec<_>>();
-                    let updated = db.save_prehash(&entries, &prehash)?;
+                    let updated = db.save_prehash(run, &entries, &prehash)?;
                     if updated != entries.len() {
                         checkpoint.warning_count += 1;
                         checkpoint.error_count += 1;
                         record_dedupe_error(
                             db,
-                            &mut run,
+                            run,
                             Some(&subject.representative_id),
                             &subject.path.to_string_lossy(),
                             "prehashing",
@@ -653,7 +718,7 @@ fn run_durable_dedupe_inner(
                     checkpoint.error_count += 1;
                     record_dedupe_error(
                         db,
-                        &mut run,
+                        run,
                         Some(&subject.representative_id),
                         &subject.path.to_string_lossy(),
                         "prehashing",
@@ -667,7 +732,7 @@ fn run_durable_dedupe_inner(
         subjects.push(subject);
     }
     checkpoint.phase = "prehashing".to_string();
-    emit_checkpoint(db, emitter, &mut run, &checkpoint)?;
+    emit_checkpoint(db, emitter, run, checkpoint)?;
 
     let mut prehash_buckets = HashMap::<(i64, String), Vec<usize>>::new();
     for (index, subject) in subjects.iter().enumerate() {
@@ -713,7 +778,7 @@ fn run_durable_dedupe_inner(
         i64::try_from(prehash_io_bytes.saturating_add(full_hash_io_budget)).unwrap_or(i64::MAX);
 
     checkpoint.phase = "full_hashing".to_string();
-    emit_checkpoint(db, emitter, &mut run, &checkpoint)?;
+    emit_checkpoint(db, emitter, run, checkpoint)?;
     let mut hash_results = Vec::new();
     if let Some(hasher) = custom_hasher {
         for index in hash_indexes.iter().copied() {
@@ -724,7 +789,7 @@ fn run_durable_dedupe_inner(
             let before = capture_analysis_identity(&subject.path);
             let result = match before {
                 Ok(identity) if identity == subject.members[0].identity => {
-                    hasher.hash_file_with_bytes(&subject.path)
+                    hasher.hash_observed_file(&subject.path, &identity)
                 }
                 Ok(_) => Err(DedupeError::Db(DbError::Validation(
                     "file_changed_before_hash".to_string(),
@@ -775,7 +840,7 @@ fn run_durable_dedupe_inner(
             checkpoint.warning_count += 1;
             record_dedupe_warning(
                 db,
-                &mut run,
+                run,
                 "full_hashing",
                 "invalid_dedupe_worker_count",
                 "FYLURA_DEDUPE_HASH_WORKERS was invalid; the bounded default was used.",
@@ -784,6 +849,9 @@ fn run_durable_dedupe_inner(
         hash_results = results;
     }
     for hash_result in hash_results {
+        if should_cancel(db, &run.id, cancel_flag.as_ref())? {
+            return finish_cancelled(db, emitter, run, checkpoint, started_at);
+        }
         checkpoint.processed_bytes = checkpoint
             .processed_bytes
             .saturating_add(i64::try_from(hash_result.bytes_read).unwrap_or(i64::MAX));
@@ -812,7 +880,7 @@ fn run_durable_dedupe_inner(
                         hash.clone(),
                     ));
                 }
-                let updated = db.save_full_hash(&entries)?;
+                let updated = db.save_full_hash(run, &entries)?;
                 if updated == entries.len() {
                     subject.full_hash = Some(hash.clone());
                     checkpoint.full_hashed_files +=
@@ -822,7 +890,7 @@ fn run_durable_dedupe_inner(
                     checkpoint.error_count += 1;
                     record_dedupe_error(
                         db,
-                        &mut run,
+                        run,
                         Some(&subject.representative_id),
                         &subject.path.to_string_lossy(),
                         "full_hashing",
@@ -837,7 +905,7 @@ fn run_durable_dedupe_inner(
                 checkpoint.error_count += 1;
                 record_dedupe_error(
                     db,
-                    &mut run,
+                    run,
                     Some(&subject.representative_id),
                     &subject.path.to_string_lossy(),
                     "full_hashing",
@@ -847,9 +915,9 @@ fn run_durable_dedupe_inner(
             }
         }
     }
-    emit_checkpoint(db, emitter, &mut run, &checkpoint)?;
+    emit_checkpoint(db, emitter, run, checkpoint)?;
     if should_cancel(db, &run.id, cancel_flag.as_ref())? {
-        return finish_cancelled(db, emitter, &run, checkpoint, started_at);
+        return finish_cancelled(db, emitter, run, checkpoint, started_at);
     }
 
     checkpoint.phase = "building_groups".to_string();
@@ -867,14 +935,17 @@ fn run_durable_dedupe_inner(
         .iter()
         .map(|group| group.potential_reclaimable_bytes)
         .fold(0_i64, i64::saturating_add);
-    emit_checkpoint(db, emitter, &mut run, &checkpoint)?;
+    emit_checkpoint(db, emitter, run, checkpoint)?;
     if should_cancel(db, &run.id, cancel_flag.as_ref())? {
-        return finish_cancelled(db, emitter, &run, checkpoint, started_at);
+        return finish_cancelled(db, emitter, run, checkpoint, started_at);
     }
 
     checkpoint.phase = "finalizing".to_string();
-    emit_checkpoint(db, emitter, &mut run, &checkpoint)?;
-    let publish_outcome = db.publish_dedupe_groups(&run.id, &groups, &checkpoint)?;
+    emit_checkpoint(db, emitter, run, checkpoint)?;
+    if should_cancel(db, &run.id, cancel_flag.as_ref())? {
+        return finish_cancelled(db, emitter, run, checkpoint, started_at);
+    }
+    let publish_outcome = db.publish_dedupe_groups_owned(run, &groups, checkpoint)?;
     let final_run = db.get_dedupe_run(&run.id)?;
     emitter.emit_run_updated(&final_run)?;
     let status = match publish_outcome {
@@ -903,15 +974,7 @@ fn record_dedupe_error(
     error_code: &str,
     error_message: &str,
 ) -> Result<(), DedupeError> {
-    *run = db.record_dedupe_error(
-        &run.id,
-        run.revision,
-        file_id,
-        path,
-        phase,
-        error_code,
-        error_message,
-    )?;
+    *run = db.record_dedupe_error(run, file_id, path, phase, error_code, error_message)?;
     Ok(())
 }
 
@@ -922,7 +985,7 @@ fn record_dedupe_warning(
     error_code: &str,
     error_message: &str,
 ) -> Result<(), DedupeError> {
-    *run = db.record_dedupe_warning(&run.id, run.revision, phase, error_code, error_message)?;
+    *run = db.record_dedupe_warning(run, phase, error_code, error_message)?;
     Ok(())
 }
 
@@ -932,7 +995,7 @@ fn emit_checkpoint(
     run: &mut DedupeRunDto,
     checkpoint: &DedupeCheckpoint,
 ) -> Result<(), DedupeError> {
-    let updated = db.checkpoint_dedupe_run(&run.id, run.revision, checkpoint)?;
+    let updated = db.checkpoint_dedupe_run(run, checkpoint)?;
     *run = updated.clone();
     emitter.emit_progress(&DedupeProgressPayload {
         dedupe_job_id: updated.id.clone(),
@@ -959,20 +1022,20 @@ fn finish_cancelled(
     db: &Database,
     emitter: &impl DedupeEventEmitter,
     run: &DedupeRunDto,
-    checkpoint: DedupeCheckpoint,
+    checkpoint: &DedupeCheckpoint,
     started_at: Instant,
 ) -> Result<DedupeSummary, DedupeError> {
-    let latest = db.get_dedupe_run(&run.id)?;
-    let final_run = db.mark_dedupe_terminal(
-        &run.id,
-        latest.revision,
-        "cancelled",
-        Some("cancelled"),
-        Some("Duplicate detection was cancelled before publication."),
-        &checkpoint,
-    )?;
-    emitter.emit_run_updated(&final_run)?;
-    let mut summary = summary_from_run(&final_run);
+    let final_run = db.stop_dedupe_worker(run, checkpoint, None)?;
+    emit_cancelled(emitter, &final_run, started_at)
+}
+
+fn emit_cancelled(
+    emitter: &impl DedupeEventEmitter,
+    run: &DedupeRunDto,
+    started_at: Instant,
+) -> Result<DedupeSummary, DedupeError> {
+    emitter.emit_run_updated(run)?;
+    let mut summary = summary_from_run(run);
     summary.duration_ms = started_at.elapsed().as_millis();
     emitter.emit_complete(&summary.complete_payload(
         &run.id,
@@ -1031,9 +1094,33 @@ fn hash_error_code(error: &DedupeError) -> &'static str {
     }
 }
 
-#[allow(dead_code)]
+fn hash_source_identity(path: &Path) -> Result<PhysicalFileIdentity, DedupeError> {
+    capture_analysis_identity(path).map_err(|error| DedupeError::Io {
+        path: path.to_string_lossy().into_owned(),
+        source: std::io::Error::other(error),
+    })
+}
+
+// A path may briefly name another object between the two path checks.
+// Keep both observations bound to the exact descriptor supplying the bytes.
+fn verify_hash_reader(
+    path: &Path,
+    file: &File,
+    expected: &PhysicalFileIdentity,
+) -> Result<(), DedupeError> {
+    let io_error = |source| DedupeError::Io {
+        path: path.to_string_lossy().into_owned(),
+        source,
+    };
+    #[cfg(windows)]
+    crate::platform::windows::cloud_metadata::ensure_local_content(file).map_err(io_error)?;
+    crate::fs_safety::physical::verify_content_handle(path, file, expected).map_err(io_error)
+}
+
+#[cfg(test)]
 fn hash_file_prehash(path: &Path, expected_size: i64) -> Result<String, DedupeError> {
-    hash_file_prehash_bytes(path, expected_size).map(|(hash, _)| hash)
+    hash_file_prehash_with_identity(path, expected_size, &hash_source_identity(path)?)
+        .map(|(hash, _)| hash)
 }
 
 fn hash_file_prehash_with_identity(
@@ -1055,7 +1142,7 @@ fn hash_file_prehash_with_identity(
             })
         }
     }
-    let result = hash_file_prehash_bytes(path, expected_size)?;
+    let result = hash_file_prehash_bytes(path, expected_size, expected_identity)?;
     match capture_analysis_identity(path) {
         Ok(identity) if identity == *expected_identity => Ok(result),
         Ok(_) => Err(DedupeError::Db(DbError::Validation(
@@ -1068,15 +1155,13 @@ fn hash_file_prehash_with_identity(
     }
 }
 
-fn hash_file_prehash_bytes(path: &Path, expected_size: i64) -> Result<(String, u64), DedupeError> {
+fn hash_file_prehash_bytes(
+    path: &Path,
+    expected_size: i64,
+    expected_identity: &PhysicalFileIdentity,
+) -> Result<(String, u64), DedupeError> {
     let mut file = open_content_file(path)?;
-    #[cfg(windows)]
-    crate::platform::windows::cloud_metadata::ensure_local_content(&file).map_err(|source| {
-        DedupeError::Io {
-            path: path.to_string_lossy().into_owned(),
-            source,
-        }
-    })?;
+    verify_hash_reader(path, &file, expected_identity)?;
     let file_size = u64::try_from(expected_size.max(0)).unwrap_or(0);
     let sample = if (0..PREHASH_MIN_SIZE).contains(&expected_size) {
         u64::try_from(expected_size).unwrap_or(0)
@@ -1105,13 +1190,7 @@ fn hash_file_prehash_bytes(path: &Path, expected_size: i64) -> Result<(String, u
                 source,
             })?;
     }
-    #[cfg(windows)]
-    crate::platform::windows::cloud_metadata::ensure_local_content(&file).map_err(|source| {
-        DedupeError::Io {
-            path: path.to_string_lossy().into_owned(),
-            source,
-        }
-    })?;
+    verify_hash_reader(path, &file, expected_identity)?;
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"zen-canvas-prehash:v1\0");
     hasher.update(&expected_size.to_le_bytes());
@@ -1313,7 +1392,7 @@ fn hash_subject_with_identity(
     let before = capture_analysis_identity(path);
     let result = match before {
         Ok(identity) if identity == *expected_identity => {
-            hash_file_blake3_cancellable_with_bytes(path, cancel_flag)
+            hash_file_blake3_cancellable_with_bytes(path, expected_identity, cancel_flag)
         }
         Ok(_) => Err(DedupeError::Db(DbError::Validation(
             "file_changed_before_hash".to_string(),
@@ -1353,16 +1432,11 @@ fn dedupe_hash_workers_override(current: Option<String>, legacy: Option<String>)
 
 fn hash_file_blake3_cancellable_with_bytes(
     path: &Path,
+    expected_identity: &PhysicalFileIdentity,
     cancel_flag: &AtomicBool,
 ) -> Result<(String, u64), DedupeError> {
     let mut file = open_content_file(path)?;
-    #[cfg(windows)]
-    crate::platform::windows::cloud_metadata::ensure_local_content(&file).map_err(|source| {
-        DedupeError::Io {
-            path: path.to_string_lossy().into_owned(),
-            source,
-        }
-    })?;
+    verify_hash_reader(path, &file, expected_identity)?;
     let mut hasher = blake3::Hasher::new();
     let mut buffer = [0_u8; 1024 * 1024];
     let mut bytes_read = 0_u64;
@@ -1382,13 +1456,7 @@ fn hash_file_blake3_cancellable_with_bytes(
         hasher.update(&buffer[..read]);
         bytes_read = bytes_read.saturating_add(read as u64);
     }
-    #[cfg(windows)]
-    crate::platform::windows::cloud_metadata::ensure_local_content(&file).map_err(|source| {
-        DedupeError::Io {
-            path: path.to_string_lossy().into_owned(),
-            source,
-        }
-    })?;
+    verify_hash_reader(path, &file, expected_identity)?;
     Ok((hasher.finalize().to_hex().to_string(), bytes_read))
 }
 
@@ -1552,24 +1620,18 @@ fn spawn_admitted_dedupe_run<R: Runtime>(
                 }
             }
             Err(error) => {
-                let checkpoint = DedupeCheckpoint {
-                    phase: "completed".to_string(),
-                    ..DedupeCheckpoint::default()
-                };
-                let final_run = db
-                    .get_dedupe_run(&task_job_id)
-                    .and_then(|current| {
-                        db.mark_dedupe_terminal(
-                            &task_job_id,
-                            current.revision,
-                            "failed",
-                            Some(hash_error_code(&error)),
-                            Some(&error.to_string()),
-                            &checkpoint,
-                        )
-                    })
-                    .or_else(|_| db.get_dedupe_run(&task_job_id));
-                if let Ok(final_run) = final_run {
+                if let Ok(final_run) = db.get_dedupe_run(&task_job_id) {
+                    if !matches!(
+                        final_run.status.as_str(),
+                        "completed"
+                            | "completed_with_warnings"
+                            | "cancelled"
+                            | "failed"
+                            | "interrupted"
+                    ) {
+                        eprintln!("Dedupe run failed before durable terminal state: {error}");
+                        return;
+                    }
                     if let Err(emit_error) = emitter.emit_run_updated(&final_run) {
                         eprintln!("Dedupe run update event failed: {emit_error}");
                     }
@@ -1577,7 +1639,7 @@ fn spawn_admitted_dedupe_run<R: Runtime>(
                     let payload = summary.complete_payload(
                         &task_job_id,
                         task_parent_scan_job_id.as_deref(),
-                        "failed",
+                        &final_run.status,
                     );
                     if let Err(emit_error) = emitter.emit_complete(&payload) {
                         eprintln!("Dedupe complete event failed: {emit_error}");
@@ -1676,9 +1738,11 @@ pub fn cancel_dedupe_run<R: Runtime>(
     run_id: String,
 ) -> Result<DedupeRunDto, String> {
     require_main_window(&window)?;
+    let run = db
+        .request_dedupe_cancellation(run_id.trim())
+        .map_err(|error| error.to_string())?;
     let _ = jobs.cancel(run_id.trim());
-    db.request_dedupe_cancellation(run_id.trim())
-        .map_err(|error| error.to_string())
+    Ok(run)
 }
 
 #[tauri::command]
@@ -1753,10 +1817,10 @@ pub fn cancel_dedupe<R: Runtime>(
     job_id: String,
 ) -> Result<(), String> {
     require_main_window(&window)?;
-    let _ = jobs.cancel(&job_id);
     db.request_dedupe_cancellation(job_id.trim())
-        .map(|_| ())
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    let _ = jobs.cancel(job_id.trim());
+    Ok(())
 }
 
 fn hash_file_blake3(path: &Path) -> Result<String, DedupeError> {
@@ -1764,14 +1828,15 @@ fn hash_file_blake3(path: &Path) -> Result<String, DedupeError> {
 }
 
 fn hash_file_blake3_with_bytes(path: &Path) -> Result<(String, u64), DedupeError> {
+    hash_file_blake3_observed(path, &hash_source_identity(path)?)
+}
+
+fn hash_file_blake3_observed(
+    path: &Path,
+    expected: &PhysicalFileIdentity,
+) -> Result<(String, u64), DedupeError> {
     let mut file = open_content_file(path)?;
-    #[cfg(windows)]
-    crate::platform::windows::cloud_metadata::ensure_local_content(&file).map_err(|source| {
-        DedupeError::Io {
-            path: path.to_string_lossy().into_owned(),
-            source,
-        }
-    })?;
+    verify_hash_reader(path, &file, expected)?;
     let mut hasher = blake3::Hasher::new();
     hasher
         .update_reader(&mut file)
@@ -1779,19 +1844,18 @@ fn hash_file_blake3_with_bytes(path: &Path) -> Result<(String, u64), DedupeError
             path: path.to_string_lossy().into_owned(),
             source,
         })?;
-    #[cfg(windows)]
-    crate::platform::windows::cloud_metadata::ensure_local_content(&file).map_err(|source| {
-        DedupeError::Io {
-            path: path.to_string_lossy().into_owned(),
-            source,
-        }
-    })?;
-    let bytes_read = file.metadata().map(|metadata| metadata.len()).unwrap_or(0);
+    verify_hash_reader(path, &file, expected)?;
+    let bytes_read = expected.size;
 
     Ok((hasher.finalize().to_hex().to_string(), bytes_read))
 }
 
 fn open_content_file(path: &Path) -> Result<File, DedupeError> {
+    #[cfg(test)]
+    if job_manager_tests::SWAP_DURING_OPEN.replace(false) {
+        return job_manager_tests::open_replacement_and_restore_path(path);
+    }
+
     #[cfg(target_os = "macos")]
     {
         crate::platform::macos::file_semantics::open_content_read(path)
@@ -1816,6 +1880,66 @@ mod job_manager_tests {
     use super::*;
     use crate::scheduler::{PermissiveResourcePolicy, ResourceCapacities, SchedulerConfig};
     use std::{fs, io::Write, path::PathBuf};
+
+    thread_local! {
+        pub(super) static SWAP_DURING_OPEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    // A real platform open on B between two observations of A. The hook is
+    // consumed once, so the recursive call uses the ordinary content gate.
+    pub(super) fn open_replacement_and_restore_path(path: &Path) -> Result<File, DedupeError> {
+        let parked = path.with_extension("parked");
+        let other = path.with_extension("other");
+        fs::rename(path, &parked).unwrap();
+        fs::rename(&other, path).unwrap();
+        let file = open_content_file(path);
+        fs::rename(path, other).unwrap();
+        fs::rename(parked, path).unwrap();
+        file
+    }
+
+    #[test]
+    fn dedupe_hashes_reject_an_opened_replacement_even_when_the_path_is_restored() {
+        let root =
+            crate::path_filter::managed_test_temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("subject.bin");
+        let other = path.with_extension("other");
+        let size = PREHASH_MIN_SIZE;
+        let original = vec![1; size as usize];
+        fs::write(&path, &original).unwrap();
+        fs::write(&other, vec![2; size as usize]).unwrap();
+        let expected = capture_analysis_identity(&path).unwrap();
+        assert_ne!(
+            expected.physical_key,
+            capture_analysis_identity(&other).unwrap().physical_key
+        );
+        let cancel = AtomicBool::new(false);
+        let sample = || hash_file_prehash_with_identity(&path, size, &expected);
+        let full = || hash_subject_with_identity(&path, &expected, &cancel);
+        let legacy = || hash_file_blake3_with_bytes(&path);
+        let expected_hash = blake3::hash(&original).to_hex().to_string();
+        assert_eq!(sample().unwrap().1, (PREHASH_SAMPLE_BYTES * 2) as u64);
+        assert_eq!(full().unwrap().0, expected_hash);
+        assert_eq!(legacy().unwrap().0, expected_hash);
+
+        SWAP_DURING_OPEN.set(true);
+        let sampled = sample();
+        SWAP_DURING_OPEN.set(true);
+        let hashed = full();
+        SWAP_DURING_OPEN.set(true);
+        let direct = legacy();
+        assert_eq!(capture_analysis_identity(&path).unwrap(), expected);
+        assert_eq!(fs::read(&path).unwrap(), original);
+        fs::remove_dir_all(&root).unwrap();
+        for result in [sampled, hashed, direct] {
+            let error = result.expect_err("must reject a different opened object");
+            assert!(
+                error.to_string().contains("content_source_changed"),
+                "{error}"
+            );
+        }
+    }
 
     #[test]
     fn scan_jobs_map_to_independent_dedupe_jobs() {

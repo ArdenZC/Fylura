@@ -241,6 +241,18 @@ pub(crate) fn readable_size(
     readable_metadata(path, volume_id, platform_file_id, is_directory).map(|m| logical_size(&m))
 }
 
+/// Bind both fields of the managed job fingerprint to the same readable
+/// handle used to verify the volume GUID, file reference and object kind.
+pub(crate) fn readable_size_and_mtime(
+    path: &str,
+    volume_id: &str,
+    platform_file_id: &str,
+    is_directory: bool,
+) -> Option<(i64, i64)> {
+    let metadata = readable_metadata(path, volume_id, platform_file_id, is_directory)?;
+    Some((logical_size(&metadata), unix_seconds(metadata.modified())?))
+}
+
 // Reject non-drive paths, traversal components and alternate data streams
 // before opening paths recovered from a previous catalogue or parent lookup.
 pub(crate) fn local_drive_path(path: &str) -> bool {
@@ -422,6 +434,50 @@ mod tests {
             })
             .is_none()
         );
+    }
+
+    #[test]
+    fn live_fingerprint_detects_an_edit_with_unchanged_size_and_file_reference() {
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+        };
+        let path = std::env::temp_dir().join(format!("same-length-{}.txt", uuid::Uuid::new_v4()));
+        std::fs::write(&path, b"first").unwrap();
+        let file = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let mut details = BY_HANDLE_FILE_INFORMATION::default();
+        assert_ne!(
+            unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut details) },
+            0
+        );
+        let id = format!(
+            "{:08x}{:08x}",
+            details.nFileIndexHigh, details.nFileIndexLow
+        );
+        let volume = handle_volume_id(&file).unwrap();
+        let path = path.to_str().unwrap();
+        let stamp = |seconds| std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+        file.set_modified(stamp(1_700_000_000)).unwrap();
+        assert_eq!(
+            readable_size_and_mtime(path, &volume, &id, false),
+            Some((5, 1_700_000_000))
+        );
+        std::fs::write(path, b"other").unwrap();
+        file.set_modified(stamp(1_700_000_020)).unwrap();
+        assert_eq!(
+            readable_size_and_mtime(path, &volume, &id, false),
+            Some((5, 1_700_000_020))
+        );
+        assert_eq!(readable_size_and_mtime(path, &volume, &id, true), None);
+        assert_eq!(
+            readable_size_and_mtime(path, "wrong-volume", &id, false),
+            None
+        );
+        drop(file);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

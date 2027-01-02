@@ -465,7 +465,9 @@ export function SharedFileList({
   const allLoadedSelected = !plainSelection && loadedSelection.all;
   const someSelected = !plainSelection && loadedSelection.some;
   const selectAllLabel = interaction.capabilities.selectAll === "all_matching"
-    ? t("statusSelectAllMatching").replace("{count}", interaction.rowCount.toLocaleString(language))
+    ? interaction.rowCountIsExact
+      ? t("statusSelectAllMatching").replace("{count}", interaction.rowCount.toLocaleString(language))
+      : t("librarySelectAllMatching")
     : t("statusSelectAllLoaded").replace("{count}", interaction.loadedRowCount.toLocaleString(language));
   function saveWidths(next: number[]) {
     setColumnWidths(next);

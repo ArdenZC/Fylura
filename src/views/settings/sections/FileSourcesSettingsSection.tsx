@@ -1,9 +1,10 @@
+import { settingsRootKey } from "../../../hooks/useAppSettings";
 import { FolderPlus, Play, Trash2 } from "lucide-react";
 import type { WatcherReconciliationStatus } from "../../../api/tauriApi";
 import type { FolderNamingLanguage, OrganizeRootMode, ScanRootSetting } from "../../../types/domain";
 import type { Translator } from "../../../types/ui";
 import { buttonIconDanger, buttonSecondary, cn } from "../../../utils/tw";
-import { displayPathWithoutNamespace, compactPath, normalizePathLike } from "../../../utils/viewHelpers";
+import { displayPathWithoutNamespace, compactPath } from "../../../utils/viewHelpers";
 import { deriveWatcherPresentation } from "../../../utils/watcherPresentation";
 import { compactInteractiveRow, quietText } from "../../shared/ui";
 import { SettingsControlGroup, SettingsEmptyState, SettingsRow, SettingsSection, SettingsSegmentedRow, SettingsSwitchControl, settingsField } from "../components/SettingsPrimitives";
@@ -27,8 +28,8 @@ export interface FileSourcesSettingsSectionProps {
 function watcherStatusForSetting(root: ScanRootSetting, statuses: Record<string, WatcherReconciliationStatus>) {
   const exact = statuses[root.id];
   if (exact) return exact;
-  const targetPath = normalizePathLike(root.path);
-  return Object.values(statuses).find((status) => normalizePathLike(status.path) === targetPath);
+  const targetPath = settingsRootKey(root.path);
+  return Object.values(statuses).find((status) => settingsRootKey(status.path) === targetPath);
 }
 
 export function FileSourcesSettingsSection({

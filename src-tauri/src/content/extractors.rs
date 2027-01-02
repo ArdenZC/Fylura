@@ -156,18 +156,6 @@ impl PdfTextAccumulator {
     }
 
     fn push_mapped_bytes(&mut self, bytes: &[u8], cmap: &HashMap<Vec<u8>, String>) {
-        if bytes.len() == 1 && bytes[0] == 0 && !cmap.is_empty() {
-            return;
-        }
-        if bytes.len() >= 4
-            && bytes.len().is_multiple_of(2)
-            && bytes.chunks_exact(2).all(|chunk| chunk[0] == 0)
-        {
-            for chunk in bytes.chunks_exact(2) {
-                self.push_char(char::from(chunk[1]));
-            }
-            return;
-        }
         if cmap.is_empty() {
             self.push_bytes(bytes);
             return;
@@ -654,12 +642,35 @@ fn parse_pdf_text_stream(
                 let mut escaped = false;
                 let mut literal = Vec::new();
                 while index < stream.len() && depth > 0 {
-                    if index.is_multiple_of(PDF_SCAN_CHECK_BYTES) {
+                    if index >= next_check {
                         pdf_budget_check(index, stream.len(), deadline, cancel)?;
+                        next_check = index + PDF_SCAN_CHECK_BYTES;
                     }
                     let character = stream[index];
                     if escaped {
+                        escaped = false;
                         let decoded = match character {
+                            // Escaped line endings are continuations, not glyphs.
+                            b'\r' | b'\n' => {
+                                if character == b'\r' && stream.get(index + 1) == Some(&b'\n') {
+                                    index += 1;
+                                }
+                                index += 1;
+                                continue;
+                            }
+                            // PDF octal escapes consume up to three digits and
+                            // keep the low byte, even when it is a delimiter.
+                            b'0'..=b'7' => {
+                                let mut byte = character - b'0';
+                                for _ in 0..2 {
+                                    let Some(&digit @ b'0'..=b'7') = stream.get(index + 1) else {
+                                        break;
+                                    };
+                                    byte = (byte << 3) | (digit - b'0');
+                                    index += 1;
+                                }
+                                byte
+                            }
                             b'n' => b'\n',
                             b'r' => b'\r',
                             b't' => b'\t',
@@ -673,7 +684,6 @@ fn parse_pdf_text_stream(
                             ));
                         }
                         literal.push(decoded);
-                        escaped = false;
                     } else if character == b'\\' {
                         escaped = true;
                     } else if character == b'(' {
@@ -707,7 +717,8 @@ fn parse_pdf_text_stream(
                 if depth != 0 {
                     return Err(PdfStop::Invalid);
                 }
-                if state.visible(&stream[index..]) {
+                if state.visible(&stream[index..])? {
+                    state.show(page, maps, &literal)?;
                     accumulator.push_mapped_bytes(&literal, state.map(maps, &empty));
                 }
             }
@@ -745,7 +756,8 @@ fn parse_pdf_text_stream(
                     decoded.push(first << 4);
                 }
                 index += 1; // Skip the closing angle bracket before reading the operator.
-                if state.visible(&stream[index..]) {
+                if state.visible(&stream[index..])? {
+                    state.show(page, maps, &decoded)?;
                     accumulator.push_mapped_bytes(&decoded, state.map(maps, &empty));
                 }
             }
@@ -1265,13 +1277,13 @@ pub(super) fn read_office_xml(
         }
         let parsed = if family == "xlsx" && name.starts_with("xl/worksheets/") {
             parse_sheet_active(&xml, &shared_strings, policy.max_rows, &running, layout)
-        } else if layout && family == "xlsx" && name.starts_with("xl/chartsheets/") {
+        } else if family == "xlsx" && name.starts_with("xl/chartsheets/") {
             // Headers and other sheet metadata are not cell values.
             Ok((String::new(), 0))
-        } else if layout {
-            office_layout::paragraphs(&xml, &running).map(|text| (text, 0))
         } else {
-            parse_xml_active(&xml, &running).map(|text| (text, 0))
+            // Index and preview must agree on hidden runs, deleted revisions,
+            // comments, field instructions and hidden slide shapes.
+            office_layout::paragraphs(&xml, &running).map(|text| (text, 0))
         };
         let (part_text, rows) = match parsed {
             Ok(value) => value,
@@ -1313,7 +1325,7 @@ pub(super) fn read_office_xml(
         text.push_str(&part_text);
         text.push('\n');
         if text.chars().count() >= policy.max_chars as usize {
-            more_parts = layout && part_index + 1 < target_names.len();
+            more_parts = part_index + 1 < target_names.len();
             break;
         }
     }
@@ -1468,76 +1480,9 @@ pub(super) fn register_office_member_name(
 
 #[cfg(test)]
 pub(super) fn parse_xml_text(xml: &[u8]) -> Result<String, DbError> {
-    parse_xml_active(xml, &|| true)
-}
-fn parse_xml_active(xml: &[u8], active: &dyn Fn() -> bool) -> Result<String, DbError> {
-    let mut reader = XmlReader::from_reader(Cursor::new(xml));
-    reader.config_mut().trim_text(false);
-    let mut buffer = Vec::new();
-    let mut text = String::new();
-    let mut depth = 0_i32;
-    let mut events = 0usize;
-    loop {
-        events += 1;
-        if events.is_multiple_of(256) && !active() {
-            return Err(DbError::Validation("content_extractor_cancelled".into()));
-        }
-        match reader.read_event_into(&mut buffer) {
-            Ok(Event::Start(_)) => enter_office_xml_depth(&mut depth)?,
-            Ok(Event::End(_)) => {
-                if depth == 0 {
-                    return Err(DbError::Validation("content_office_xml_invalid".into()));
-                }
-                depth -= 1;
-            }
-            Ok(Event::Text(value)) => {
-                let value = value
-                    .xml10_content()
-                    .map_err(|_| DbError::Validation("content_office_xml_invalid".into()))?;
-                let value = unescape_xml(value.as_ref())
-                    .map_err(|_| DbError::Validation("content_office_xml_invalid".into()))?;
-                append_office_text(&mut text, &value)?;
-                append_office_text(&mut text, " ")?;
-            }
-            Ok(Event::CData(value)) => {
-                append_office_text(&mut text, &String::from_utf8_lossy(&value))?;
-                append_office_text(&mut text, " ")?;
-            }
-            Ok(Event::Comment(value)) => {
-                let value = String::from_utf8_lossy(&value);
-                if !value.trim().is_empty() {
-                    append_office_text(&mut text, &value)?;
-                    append_office_text(&mut text, " ")?;
-                }
-            }
-            Ok(Event::GeneralRef(value)) => {
-                let reference = format!(
-                    "&{};",
-                    value
-                        .decode()
-                        .map_err(|_| DbError::Validation("content_office_xml_invalid".into()))?
-                );
-                let value = unescape_xml(&reference)
-                    .map_err(|_| DbError::Validation("content_office_xml_invalid".into()))?;
-                append_office_text(&mut text, &value)?;
-                append_office_text(&mut text, " ")?;
-            }
-            Ok(Event::Eof) => {
-                if depth != 0 {
-                    return Err(DbError::Validation("content_office_xml_invalid".into()));
-                }
-                break;
-            }
-            Ok(_) => {}
-            Err(_) => return Err(DbError::Validation("content_office_xml_invalid".into())),
-        }
-        buffer.clear();
-    }
-    Ok(text)
+    office_layout::paragraphs(xml, &|| true)
 }
 
-/// Capture only the saved scalar `<v>` or the displayed rich text `<t>` /
-/// `<r><t>`. Phonetic annotations, formula source and extensions are not values.
 #[derive(Default)]
 struct XlsxValue {
     rich: Option<i32>,
@@ -1639,6 +1584,8 @@ fn parse_sheet_active(
     let mut text = String::new();
     let mut rows = 0_i64;
     let mut cell_depth = None;
+    let hidden = office_layout::hidden_columns(xml, active)?;
+    let mut hidden_row = false;
     let mut address = String::new();
     let mut cell_type = String::new();
     let mut cell = XlsxValue::default();
@@ -1651,7 +1598,9 @@ fn parse_sheet_active(
         match event {
             Event::Start(e) | Event::Empty(e) if e.local_name().as_ref() == b"row" => {
                 rows += 1;
+                hidden_row = office_layout::hidden_dimension(&e, b"ht")?;
             }
+            Event::End(e) if e.local_name().as_ref() == b"row" => hidden_row = false,
             Event::Start(e) if e.local_name().as_ref() == b"c" => {
                 if cell_depth.replace(depth).is_some() {
                     return Err(invalid());
@@ -1662,8 +1611,7 @@ fn parse_sheet_active(
                 has_value = false;
                 for attr in e.attributes() {
                     let attr = attr.map_err(|_| invalid())?;
-                    if layout
-                        && attr.key.as_ref() == b"r"
+                    if attr.key.as_ref() == b"r"
                         && attr.value.len() <= 10
                         && attr.value.iter().all(u8::is_ascii_alphanumeric)
                     {
@@ -1705,7 +1653,10 @@ fn parse_sheet_active(
                 } else {
                     cell.value.as_str()
                 };
-                if !value.is_empty() {
+                if !value.is_empty()
+                    && !hidden_row
+                    && !office_layout::column_is_hidden(&hidden, &address)
+                {
                     if layout {
                         if !address.is_empty() {
                             append_office_text(&mut text, &address)?;

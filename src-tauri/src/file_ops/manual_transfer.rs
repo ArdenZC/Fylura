@@ -84,6 +84,7 @@ pub struct BasketEntryDto {
     pub status: String,
     pub size: Option<u64>,
     pub modified_ms: Option<i64>,
+    pub revision: String,
     #[serde(skip)]
     pub(crate) expected_object: Option<(String, String, Option<i128>)>,
 }
@@ -93,6 +94,7 @@ pub struct BasketEntryDto {
 pub struct BasketPageDto {
     pub entries: Vec<BasketEntryDto>,
     pub total: usize,
+    pub membership_revision: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -521,17 +523,37 @@ impl FileWorkspaceRuntime {
             .database
             .conn()
             .map_err(|error| error.to_string())?;
-        let total: i64 = conn
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        let total: i64 = tx
             .query_row("SELECT COUNT(*) FROM file_workspace_basket", [], |row| {
                 row.get(0)
             })
             .map_err(|error| error.to_string())?;
+        // Each page-zero snapshot covers the whole ordered membership, including
+        // equal-count replacements. Moving an earlier batch keeps its member IDs.
+        let membership_revision = if request.offset == 0 {
+            let mut stmt = tx
+                .prepare("SELECT id FROM file_workspace_basket ORDER BY added_at,id")
+                .map_err(|e| e.to_string())?;
+            let mut digest = blake3::Hasher::new();
+            let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
+            while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+                let id: String = row.get(0).map_err(|e| e.to_string())?;
+                digest.update(&(id.len() as u64).to_le_bytes());
+                digest.update(id.as_bytes());
+            }
+            Some(digest.finalize().to_hex().to_string())
+        } else {
+            None
+        };
+        // basket_rows releases this snapshot before inspecting filesystem objects.
         let entries = Self::basket_rows(
-            conn,
+            tx,
             "ORDER BY added_at,id LIMIT ?1 OFFSET ?2",
             params![request.limit as i64, request.offset as i64],
         )?;
         Ok(BasketPageDto {
+            membership_revision,
             entries,
             total: total as usize,
         })
@@ -607,6 +629,7 @@ impl FileWorkspaceRuntime {
                             _ => "changed".to_string(),
                         };
                     BasketEntryDto {
+                        revision: blake3::hash(identity_json.as_bytes()).to_hex().to_string(),
                         size,
                         modified_ms,
                         expected_object,
@@ -2829,8 +2852,13 @@ pub(crate) fn execute(
             "copy"
         };
         let mut phase_observer = context.phase_observer;
+        let mut staged_proof = None;
         {
             let mut staging_observer = |event| {
+                if let crate::fs_safety::FileOperationEvent::Published(proof) = event {
+                    staged_proof = Some(proof.identity);
+                    return Ok(());
+                }
                 if matches!(
                     &event,
                     crate::fs_safety::FileOperationEvent::Phase(phase)
@@ -2857,9 +2885,9 @@ pub(crate) fn execute(
             )
             .map_err(FileMutationError::Atomic)?;
         }
-        let staged_namespace =
-            crate::fs_safety::capture_namespace_identity_only(&staging, context.cancel_flag)
-                .map_err(|error| FileMutationError::Validation(error.to_string()))?;
+        let staged_namespace = staged_proof.ok_or(FileMutationError::Atomic(
+            crate::fs_safety::AtomicMoveError::TargetCommittedIdentityMismatch,
+        ))?;
         let mut staged_identity = staged_namespace.clone();
         if let Some(source_identity) = context.expected_identity {
             staged_identity.sample_hash = source_identity.sample_hash.clone();
@@ -2882,10 +2910,23 @@ pub(crate) fn execute(
                 target_path: normalize_path(&target),
             }),
             Err(error) => {
-                if crate::fs_safety::capture_namespace_identity_only(&staging, None).is_ok_and(
-                    |actual| crate::fs_safety::identity_matches(&staged_namespace, &actual),
+                // Only a bound claim can retire our original private copy.
+                if let Ok(mut claim) = crate::fs_safety::source_claim::claim_source(
+                    &staging,
+                    &staged_identity,
+                    &operation.id,
+                    None,
                 ) {
-                    let _ = std::fs::remove_file(&staging);
+                    if claim.delete_claim().is_err() {
+                        return Err(FileMutationError::Atomic(
+                            crate::fs_safety::AtomicMoveError::SourceClaimRecoveryRequired(
+                                format!(
+                                    "staged copy retained at {}",
+                                    claim.current_path().display()
+                                ),
+                            ),
+                        ));
+                    }
                 }
                 Err(error)
             }
@@ -3967,11 +4008,10 @@ pub(crate) async fn create_zip_registered<R: Runtime>(
             )
         });
         match result {
-            Ok(output) => {
-                emit_terminal_zip_progress(&emitter, &batch_id, "completed");
-                if let Ok(output_identity) = file_namespace_fingerprint(&output) {
-                    apply_target_fingerprint(&mut log, &output_identity);
-                }
+            Ok((output, receipt)) => {
+                log.target_platform_file_id = receipt.platform_file_id;
+                log.target_platform_volume_id = receipt.platform_volume_id;
+                log.target_full_hash = receipt.full_hash;
                 log.status = "success".into();
                 log.operation_phase = "completed".into();
                 log.path_after = normalize_path(&output);
@@ -3981,6 +4021,7 @@ pub(crate) async fn create_zip_registered<R: Runtime>(
                     .map_err(|error| {
                         format!("zip_history_finalize_failed:{}:{error}", log.path_after)
                     })?;
+                emit_terminal_zip_progress(&emitter, &batch_id, "completed");
                 Ok(ExecuteMovesResult {
                     logs: vec![log],
                     batch_id,
@@ -3988,12 +4029,18 @@ pub(crate) async fn create_zip_registered<R: Runtime>(
             }
             Err(error) => {
                 emit_terminal_zip_progress(&emitter, &batch_id, "failed");
-                log.status = "failed".into();
-                log.operation_phase = if error == "transfer_cancelled" {
-                    "rolled_back".into()
+                let review = error.starts_with("zip_extract_partial:")
+                    || error.starts_with("zip_publish_committed:")
+                    || error.starts_with("zip_publish_review:");
+                log.status = if review { "manual_review" } else { "failed" }.into();
+                log.operation_phase = if error.starts_with("zip_publish_committed:") {
+                    "target_committed"
+                } else if review {
+                    "manual_review"
                 } else {
-                    "completed".into()
-                };
+                    "rolled_back"
+                }
+                .into();
                 log.error_message = Some(error.clone());
                 db.save_operation_logs(&batch_id, std::slice::from_ref(&log))
                     .map_err(|save_error| {
@@ -4089,7 +4136,6 @@ pub(crate) async fn extract_zip_registered<R: Runtime>(
         });
         match result {
             Ok(_) => {
-                emit_terminal_zip_progress(&emitter, &batch_id, "completed");
                 log.status = "success".into();
                 log.operation_phase = "completed".into();
                 log.error_message = None;
@@ -4097,6 +4143,7 @@ pub(crate) async fn extract_zip_registered<R: Runtime>(
                     .map_err(|error| {
                         format!("zip_history_finalize_failed:{}:{error}", log.path_after)
                     })?;
+                emit_terminal_zip_progress(&emitter, &batch_id, "completed");
                 Ok(ExecuteMovesResult {
                     logs: vec![log],
                     batch_id,
@@ -4104,12 +4151,18 @@ pub(crate) async fn extract_zip_registered<R: Runtime>(
             }
             Err(error) => {
                 emit_terminal_zip_progress(&emitter, &batch_id, "failed");
-                log.status = "failed".into();
-                log.operation_phase = if error.starts_with("zip_extract_partial:") {
-                    "manual_review".into()
+                let review = error.starts_with("zip_extract_partial:")
+                    || error.starts_with("zip_publish_committed:")
+                    || error.starts_with("zip_publish_review:");
+                log.status = if review { "manual_review" } else { "failed" }.into();
+                log.operation_phase = if error.starts_with("zip_publish_committed:") {
+                    "target_committed"
+                } else if review {
+                    "manual_review"
                 } else {
-                    "rolled_back".into()
-                };
+                    "rolled_back"
+                }
+                .into();
                 log.error_message = Some(error.clone());
                 db.save_operation_logs(&batch_id, std::slice::from_ref(&log))
                     .map_err(|save_error| {

@@ -314,3 +314,86 @@ fn unversioned_objects_negative_version_and_corruption_are_not_reinitialized() {
     assert_eq!(std::fs::read(&path).unwrap(), data);
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn current_schema_rejects_redefined_columns_constraints_indexes_and_triggers() {
+    for (name, change) in [
+        ("rules", "ALTER TABLE rules RENAME COLUMN name TO unexpected_name"),
+        ("operation_batches", "DROP TABLE operation_batches;
+            CREATE TABLE operation_batches(id TEXT PRIMARY KEY, created_at INTEGER NOT NULL,
+             status TEXT NOT NULL, item_count INTEGER NOT NULL DEFAULT 0 CHECK(item_count>=0),
+             is_complete INTEGER NOT NULL DEFAULT 0 CHECK(is_complete IN(0,1,2)))"),
+        ("idx_files_name", "DROP INDEX idx_files_name; CREATE INDEX idx_files_name ON files(extension)"),
+        ("files_ai", "DROP TRIGGER files_ai; CREATE TRIGGER files_ai AFTER INSERT ON files BEGIN SELECT 1; END"),
+    ] {
+        let db = Connection::open_in_memory().unwrap();
+        migrate(&db).unwrap();
+        db.execute_batch(change).unwrap();
+        let before = contract(&db);
+        let error = migrate(&db).unwrap_err();
+        assert!(error.to_string().contains(name), "{name}: {error}");
+        assert_eq!(contract(&db), before);
+        assert_eq!(schema_version(&db).unwrap(), 53);
+    }
+}
+
+#[test]
+fn authentic_35_preserves_history_and_retention_does_not_discard_pending_recovery() {
+    let path = std::env::temp_dir().join(format!("batch35-{}.sqlite3", uuid::Uuid::new_v4()));
+    let old = historical_fixture::open35(&path);
+    old.execute_batch("
+        INSERT INTO operation_batches(id,created_at,status)
+          VALUES ('normal',4102444800000,'success'),('earlier',1,'success'),('pending',1,'pending');
+        INSERT INTO operation_logs(id,batch_id,operation_type,source_path,target_path,old_name,new_name,
+          status,created_at,path_before,path_after,name_before,name_after,operation_phase)
+          VALUES ('a','normal','move','C:/a','C:/b','a','b','success',4102444800000,'C:/a','C:/b','a','b','completed'),
+                 ('b','earlier','move','C:/b','C:/c','b','c','success',4102444800000,'C:/b','C:/c','b','c','completed'),
+                 ('c','pending','move','C:/c','C:/d','c','d','pending',1,'C:/c','C:/d','c','d','source_claimed');
+    ").unwrap();
+    let before = snapshot(&old);
+    let mut backup = Connection::open_in_memory().unwrap();
+    rusqlite::backup::Backup::new(&old, &mut backup)
+        .unwrap()
+        .run_to_completion(64, Duration::from_millis(1), None)
+        .unwrap();
+    assert_eq!(schema_version(&backup).unwrap(), 35);
+    assert_eq!(snapshot(&backup), before);
+    backup
+        .execute_batch("CREATE TABLE file_workspace_sync_baselines(unexpected INTEGER)")
+        .unwrap();
+    assert!(migrate(&backup).is_err());
+    assert_eq!(schema_version(&backup).unwrap(), 35);
+    backup
+        .execute_batch("DROP TABLE file_workspace_sync_baselines")
+        .unwrap();
+    assert_eq!(snapshot(&backup), before);
+    migrate(&backup).unwrap();
+    verify(&backup);
+    let db = Database::open(&path).unwrap();
+    drop(old);
+    for _ in 0..2 {
+        let normal = db.get_operation_batch("normal").unwrap().unwrap();
+        assert!(normal.is_complete);
+        assert_eq!(normal.actual_count, 1);
+        assert!(
+            !db.get_operation_batch("earlier")
+                .unwrap()
+                .unwrap()
+                .is_complete
+        );
+        assert_eq!(
+            db.get_operation_batch("pending")
+                .unwrap()
+                .unwrap()
+                .actual_count,
+            1
+        );
+        db.prune_operation_logs(30).unwrap();
+    }
+    drop(db);
+    let reopened = Connection::open(&path).unwrap();
+    verify(&reopened);
+    assert_eq!(rows(&reopened, "SELECT * FROM operation_logs").len(), 3);
+    drop(reopened);
+    std::fs::remove_file(path).unwrap();
+}

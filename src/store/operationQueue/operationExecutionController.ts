@@ -15,7 +15,7 @@ import { resolveLegacyLibraryScope } from "../useFileLibraryV2Store";
 import { useRulesStore } from "../useRulesStore";
 import {
   MAX_OPERATION_LOGS,
-  mergeOperationLogs,
+  distinctPreviews, mergeOperationLogs,
   requiresExplicitMaterialization,
   resolveExecutableSelectedPreviews,
   type PreviewExecutionIntent
@@ -53,9 +53,11 @@ function mergeRefreshedPreviews(
 
 async function reacquireStaleOperationPreviews(
   { get }: OperationQueueControllerContext,
-  staleOperations: OperationPreview[]
+  staleOperations: OperationPreview[],
+  requestId: number
 ) {
   const state = get();
+  const isCurrent = () => get().previewRequestId === requestId && get().operationOwner === state.operationOwner;
   const previewScope = state.previewScope ?? useManagedScope.getState().scope;
   const ordinaryOperations = staleOperations.filter(
     (operation) => operation.operation_type !== "permanent_delete" && !operation.id.startsWith("op-manual-rename-") && !operation.id.startsWith("op-manual-move-")
@@ -71,8 +73,9 @@ async function reacquireStaleOperationPreviews(
   let refreshedOrdinary: OperationPreviewResult | null = null;
   if (ordinaryOperations.length) {
     refreshedOrdinary = state.previewScope && state.previewSelection
-      ? await get().refreshPreviewsForSelection(state.previewScope, state.previewSelection)
-      : await get().refreshPreviewsForScope(previewScope);
+      ? await tauriApi.getOperationPreviewsForSelection(state.previewSelection)
+      : await tauriApi.getOperationPreviewsForScope(previewScope);
+    if (!isCurrent()) return false;
   }
 
   const explicitRenames = staleOperations.filter(operation => operation.id.startsWith("op-manual-rename-explicit-"));
@@ -80,9 +83,13 @@ async function reacquireStaleOperationPreviews(
   const explicit = explicitRenames.length ? await tauriApi.getManualRenameOperationPreviews(
     explicitRenames.map(operation => ({ fileId: operation.fileId, name: operation.new_name }))
   ) : [];
+  if (!isCurrent()) return false;
   if (explicit.length !== explicitRenames.length) throw new Error("operation_preview_stale");
   const manualMoves = staleOperations.filter((operation) => operation.id.startsWith("op-manual-move-"));
-  if (!explicit.length && !permanentFileIds.length && !manualRenames.length && !manualMoves.length) return;
+  if (!explicit.length && !permanentFileIds.length && !manualRenames.length && !manualMoves.length) {
+    if (refreshedOrdinary) get().setPreviewResult(refreshedOrdinary, previewScope, state.previewSelection);
+    return true;
+  }
 
   const refreshedPermanent = await Promise.all(
     [...explicit.map(result => {
@@ -92,18 +99,17 @@ async function reacquireStaleOperationPreviews(
       ...manualRenames.map((operation) => tauriApi.getManualRenameOperationPreview(operation.fileId, operation.new_name)),
       ...manualMoves.map((operation) => tauriApi.getManualMoveOperationPreview(operation.fileId, manualMoveDestinationDirectory(operation), operation.new_name))]
   );
+  if (!isCurrent()) return false;
   if (refreshedOrdinary) {
     get().setPreviewResult(
       mergeRefreshedPreviews(refreshedOrdinary, refreshedPermanent),
       previewScope,
       state.previewSelection
     );
-    return;
+    return true;
   }
 
-  const previews = refreshedPermanent.filter(
-    (preview, index, all) => all.findIndex((candidate) => candidate.id === preview.id) === index
-  );
+  const previews = distinctPreviews(refreshedPermanent);
   get().setPreviewResult(
     {
       previews,
@@ -116,6 +122,7 @@ async function reacquireStaleOperationPreviews(
     previewScope,
     state.previewSelection
   );
+  return true;
 }
 
 export async function runDispatch(
@@ -129,12 +136,22 @@ export async function runDispatch(
   try {
     const scope = useManagedScope.getState().scope;
     const durableScope = await resolveLegacyLibraryScope(scope);
-    const { summary } = await tauriApi.executeRulesForScopeV2(
+    const { summary, partial } = await tauriApi.executeRulesForScopeV2(
       durableScope,
       useRulesStore.getState().catalogRevision,
       "inbox_only",
       true
     );
+    if (partial) {
+      const warning = t(partial.failedBatch == null ? "automationRunRevalidation" : "automationRunPartial")
+        .replace("{updated}", String(summary.updated))
+        .replace("{revision}", String(partial.committedLibraryRevision))
+        .replace("{batch}", String(partial.failedBatch));
+      const refresh = await Promise.allSettled([refreshManagedViews(), get().refreshPreviewsForScope(scope)]);
+      useAppStore.getState().showError(refresh.some((reply) => reply.status === "rejected")
+        ? [warning, t("fmRefreshFailed")].join(" · ") : warning);
+      return summary;
+    }
     await refreshManagedViews();
     await get().refreshPreviewsForScope(scope);
     useAppStore.getState().showSuccess(
@@ -152,8 +169,8 @@ export async function executeSelected(
   confirmed: boolean
 ): Promise<OperationLog[]> {
   const t = makeTranslator(useAppStore.getState().language);
-  if (!confirmed) return [];
-  const { displayPreviews, selectedOperationIds, executionIntent } = get();
+  if (!confirmed || get().activeOperationKind) return [];
+  const { displayPreviews, selectedOperationIds, executionIntent, previewRequestId } = get();
   let { operations } = resolveExecutableSelectedPreviews(
     displayPreviews,
     selectedOperationIds,
@@ -163,8 +180,10 @@ export async function executeSelected(
 
   const materializationTargets = operations.filter(requiresExplicitMaterialization);
 
+  const owner = materializationTargets.length ? crypto.randomUUID() : Symbol("execute");
+  const canceled = () => get().operationOwner !== owner || get().isOperationCanceling;
   set({
-    activeOperationKind: materializationTargets.length ? "materialize" : "execute",
+    operationOwner: owner, activeOperationKind: materializationTargets.length ? "materialize" : "execute",
     lastExecutionLogs: [],
     executionError: "",
     isOperationCanceling: false,
@@ -191,7 +210,9 @@ export async function executeSelected(
           currentPath: preview.source_path
         }
       });
-      const materialized = await tauriApi.materializeProviderPreview(preview);
+      if (canceled()) return [];
+      const materialized = await tauriApi.materializeProviderPreview(preview, typeof owner === "string" ? owner : undefined);
+      if (canceled()) return [];
       if (materialized.previewId !== preview.id || materialized.fileId !== preview.fileId) {
         throw new Error("The authoritative preview changed during materialization; refresh it before executing.");
       }
@@ -218,6 +239,7 @@ export async function executeSelected(
         );
       }
 
+      if (canceled()) return [];
       const freshById = new Map(freshPreviews.map((preview) => [preview.id, preview]));
       for (const original of operations) {
         const fresh = freshById.get(original.id);
@@ -270,11 +292,15 @@ export async function executeSelected(
         }
       });
     }
-    const result = await tauriApi.executeMoves(operations as OperationPreview[]);
+    if (canceled()) return [];
+    const result = typeof owner === "string"
+      ? await tauriApi.executeMoves(operations as OperationPreview[], owner)
+      : await tauriApi.executeMoves(operations as OperationPreview[]);
+    if (get().operationOwner !== owner) return result.logs;
     set((state) => ({
-      operationLogs: mergeOperationLogs(state.operationLogs, result.logs).slice(0, MAX_OPERATION_LOGS),
+      operationLogs: mergeOperationLogs(result.logs, [...result.logs, ...state.operationLogs]).slice(0, MAX_OPERATION_LOGS),
       lastExecutionLogs: result.logs,
-      selectedOperationIds: new Set()
+      selectedOperationIds: state.previewRequestId === previewRequestId ? new Set() : state.selectedOperationIds
     }));
     // The journal has committed. A failed projection must not invite a repeat
     // execution or erase the authoritative result from the confirmation view.
@@ -291,8 +317,13 @@ export async function executeSelected(
       if (log) await refreshSafely(() => refreshRenamedSelection(operation.fileId, log.path_after));
     }
     await refreshSafely(() => refreshManagedViews());
-    const previewScope = get().previewScope;
-    if (previewScope) await refreshSafely(() => get().refreshPreviewsForScope(previewScope));
+    const { previewScope, previewSelection } = get();
+    if (previewScope && get().operationOwner === owner && get().previewRequestId === previewRequestId) {
+      await refreshSafely(() => previewSelection
+        ? get().refreshPreviewsForSelection(previewScope, previewSelection)
+        : get().refreshPreviewsForScope(previewScope));
+    }
+    if (get().operationOwner !== owner) return result.logs;
     const succeeded = result.logs.filter((log) => log.status === "success").length;
     const failed = result.logs.filter((log) => log.status === "failed").length;
     const skipped = result.logs.filter((log) => log.status === "skipped").length;
@@ -313,22 +344,28 @@ export async function executeSelected(
     }
     return result.logs;
   } catch (error) {
+    if (get().operationOwner !== owner) return [];
     const stale = isAuthoritativePreviewStale(error);
     if (stale) {
+      if (get().previewRequestId !== previewRequestId) return [];
       if (operations.some((operation) => operation.id.startsWith("op-manual-rename-") || operation.id.startsWith("op-manual-move-"))) {
         set({ selectedOperationIds: new Set() });
       }
       // A stale batch is fail-closed: reacquire only the current authoritative
       // previews and leave the next execution to a new explicit user action.
-      await reacquireStaleOperationPreviews({ get, set }, operations).catch(() => undefined);
+      const requestId = previewRequestId + 1;
+      set({ previewRequestId: requestId });
+      const current = await reacquireStaleOperationPreviews({ get, set }, operations, requestId)
+        .catch(() => get().previewRequestId === requestId);
+      if (!current || get().operationOwner !== owner) return [];
     }
     const message = stale ? t("organizePreviewInvalidated") : localizedStableError(error, t);
     set({ executionError: message });
     useAppStore.getState().showError(message);
     return [];
   } finally {
-    set({
-      activeOperationKind: null,
+    if (get().operationOwner === owner) set({
+      operationOwner: null, activeOperationKind: null,
       isOperationCanceling: false,
       operationProgress: null
     });

@@ -1,7 +1,7 @@
 //! Windows cleanup never resolves a descendant by its full path. Hold every
 //! ancestor and every removal target without delete sharing, enumerate through
 //! the parent handle, and issue disposition on the exact checked handle.
-use super::{safe_trash_name, windows_owner, CleanupResult, DATABASE_NAME};
+use super::{database_entry_name, safe_trash_name, windows_owner, CleanupResult};
 use crate::fs_safety::{
     verified_directory::{open_windows_child_handle, open_windows_root},
     PathGuardError,
@@ -191,10 +191,7 @@ impl Directory {
                 *preserved += 1;
                 continue;
             }
-            let database = data_root
-                && ["", "-wal", "-shm", "-journal"].iter().any(|suffix| {
-                    name.eq_ignore_ascii_case(OsStr::new(&format!("{DATABASE_NAME}{suffix}")))
-                });
+            let database = data_root && database_entry_name(name);
             if database && entry.directory {
                 return Err(DB_STOP.into());
             }

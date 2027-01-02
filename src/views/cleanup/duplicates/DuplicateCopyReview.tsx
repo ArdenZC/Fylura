@@ -1,4 +1,4 @@
-import { displayPathWithoutNamespace } from "../../../utils/viewHelpers";
+import { displayPathWithoutNamespace, isPosixAbsolutePath } from "../../../utils/viewHelpers";
 import { Eye, FolderOpen, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { tauriApi } from "../../../api/tauriApi";
@@ -21,23 +21,38 @@ export function canReviewMember(member: DedupeGroupMember, members: DedupeGroupM
 
 // UI consistency only. Backend identity, revision and hash checks still
 // apply at execution. Never resolve ".." or fold case on the user's behalf.
+function reviewPath(value: string) {
+  const posix = isPosixAbsolutePath(value);
+  const path = posix ? value : value.replaceAll("\\", "/");
+  if (path.includes("\0") || path.split("/").some(part => part === "." || part === "..")) return null;
+  if (posix) return path;
+  if (/^\/\/\?\/[a-z]:\//i.test(path)) return path.slice(4);
+  if (/^\/\/\?\/UNC\/[^/]+\/[^/]+(?:\/|$)/i.test(path)) return "//" + path.slice(8);
+  if (/^\/\/[?.]\//.test(path)) return null;
+  return /^(?:[a-z]:\/|\/\/[^/]+\/[^/]+(?:\/|$))/i.test(path) ? path : null;
+}
+
 export function sameReviewSource(source: string, expected: string) {
-  function comparable(value: string) {
-    const path = value.replaceAll("\\", "/");
-    if (!path || path.split("/").some(part => part === "." || part === "..")) return null;
-    if (/^\/\/\?\/[a-z]:\//i.test(path)) return path.slice(4);
-    if (/^\/\/\?\/UNC\/[^/]+\/[^/]+\//i.test(path)) return "//" + path.slice(8);
-    return /^\/\/[?.]\//.test(path) ? null : path;
-  }
-  const actual = comparable(source);
-  return actual !== null && actual === comparable(expected);
+  const actual = reviewPath(source);
+  return actual !== null && actual === reviewPath(expected);
+}
+
+export function inReviewScope(source: string, rootPath?: string) {
+  const path = reviewPath(source);
+  if (!path) return false;
+  if (rootPath === undefined) return true;
+  const root = reviewPath(rootPath);
+  if (!root || isPosixAbsolutePath(root) !== isPosixAbsolutePath(path)) return false;
+  const prefix = root.replace(/\/+$/, "") + "/";
+  return path.length > prefix.length && path.startsWith(prefix);
 }
 
 // The selected path is only a consistency check. Transfer owns the ticket, preview and operation.
-export async function prepareDuplicateCopy(group: DedupeGroup, members: DedupeGroupMember[], keeper: DedupeGroupMember, copy: DedupeGroupMember): Promise<Plan> {
+export async function prepareDuplicateCopy(group: DedupeGroup, members: DedupeGroupMember[], keeper: DedupeGroupMember, copy: DedupeGroupMember, rootPath?: string): Promise<Plan> {
   if (group.status !== "active" || !group.fullHash || group.fullHashAlgorithm !== "blake3" || group.fullHashVersion !== 1
     || members.length !== group.memberCount || keeper.fileId === copy.fileId
     || [keeper, copy].some((member) => member.groupId !== group.id || !members.includes(member)
+      || !inReviewScope(member.pathSnapshot, rootPath)
       || member.size !== group.sizeEach || !canReviewMember(member, members))) throw Error("duplicate_review_stale");
   const latest = await tauriApi.getDuplicateGroup(group.id);
   if (!latest || latest.status !== "active" || latest.revision !== group.revision
@@ -47,7 +62,8 @@ export async function prepareDuplicateCopy(group: DedupeGroup, members: DedupeGr
     const ticket = tickets[0];
     if (tickets.length !== 1 || !ticket || ticket.isDirectory) throw Error("duplicate_review_stale");
     // Trash preview validates a directory even though the backend chooses the trash target.
-    const path = ticket.path.replaceAll("\\", "/");
+    if (!sameReviewSource(ticket.path, copy.pathSnapshot)) throw Error("duplicate_review_stale");
+    const path = isPosixAbsolutePath(ticket.path) ? ticket.path : ticket.path.replaceAll("\\", "/");
     const destinationDirectory = path.slice(0, path.lastIndexOf("/") + 1);
     if (!destinationDirectory) throw Error("duplicate_review_stale");
     const plan = await tauriApi.previewTransfer({ action: "trash", ticketIds: [ticket.id], destinationDirectory });
@@ -118,7 +134,7 @@ export function DuplicateCopyReview({ group, members, onMoved, onReveal, locked,
     setBusy(true);
     setLocked(true);
     try {
-      const next = await prepareDuplicateCopy(group, members, keeper, copy);
+      const next = await prepareDuplicateCopy(group, members, keeper, copy, rootPath);
       if (epoch !== generation.current) return release([next.ticketId]);
       pending.current = next;
       setPlan(next);
@@ -132,6 +148,11 @@ export function DuplicateCopyReview({ group, members, onMoved, onReveal, locked,
 
   async function confirm() {
     if (!plan || plan !== pending.current || !available || locked || busy) return;
+    if (![plan.keeper, plan.copy].every(member => inReviewScope(member.pathSnapshot, rootPath))) {
+      discard();
+      setError(stale);
+      return;
+    }
     pending.current = null;
     setPlan(null);
     setBusy(true);
@@ -158,7 +179,7 @@ export function DuplicateCopyReview({ group, members, onMoved, onReveal, locked,
   return <div className="grid min-w-0 gap-2 border-t border-[var(--zc-divider)] pt-2">
     <p className="text-xs text-[var(--zc-text-secondary)]">{en ? "Choose one file to keep. Review other copies one at a time." : "先选择要保留的文件，再逐一复核其他副本。"}</p>
     {members.map((member) => {
-      const inScope = !rootPath || member.pathSnapshot.replaceAll("\\", "/").startsWith(rootPath.replaceAll("\\", "/").replace(/\/+$/, "") + "/");
+      const inScope = inReviewScope(member.pathSnapshot, rootPath);
       const eligible = inScope && canReviewMember(member, members);
       return <div key={member.fileId} className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--zc-radius-field)] bg-[var(--zc-surface)] p-2 text-xs">
         <label className="flex min-w-0 flex-1 items-center gap-2">

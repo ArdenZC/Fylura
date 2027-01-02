@@ -186,7 +186,8 @@ pub(crate) fn create_directory_with_safety(
         )
     })?;
     if let Some(observer) = actual_path_observer {
-        observer(parent.path(), &target, None).map_err(FileMutationError::Atomic)?;
+        observer(parent.path(), &target, None)
+            .map_err(|_| crate::fs_safety::AtomicMoveError::TargetCommittedDurabilityUnknown)?;
     }
     if let Some(observer) = phase_observer {
         observer(crate::fs_safety::FileOperationEvent::Phase(
@@ -253,7 +254,8 @@ pub(crate) fn create_empty_file_with_safety(
         )
     })?;
     if let Some(observer) = actual_path_observer {
-        observer(parent.path(), &target, None).map_err(FileMutationError::Atomic)?;
+        observer(parent.path(), &target, None)
+            .map_err(|_| crate::fs_safety::AtomicMoveError::TargetCommittedDurabilityUnknown)?;
     }
     if let Some(observer) = phase_observer {
         observer(crate::fs_safety::FileOperationEvent::Phase(

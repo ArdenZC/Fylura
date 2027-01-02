@@ -26,6 +26,9 @@ use std::{
 };
 use tauri::{AppHandle, Emitter, Manager, Runtime, State, WebviewWindow};
 
+pub(crate) mod cleanup_proof;
+#[cfg(all(test, any(windows, target_os = "macos")))]
+mod restore_publication_tests;
 mod trash_identity;
 use crate::fs_safety::atomic_move::AtomicMoveMethod;
 use trash_identity::*;
@@ -1070,10 +1073,10 @@ pub fn cancel_storage_cleanup_scan<R: Runtime>(
     manager: State<'_, AnalysisRunManager>,
 ) -> Result<(), String> {
     require_main_window(&window)?;
-    manager.cancel(job_id.trim());
     let run = db
         .request_analysis_cancellation(job_id.trim())
         .map_err(|error| error.to_string())?;
+    manager.cancel(job_id.trim());
     let _ = app.emit(crate::analysis::ANALYSIS_RUN_UPDATED_EVENT, run);
     Ok(())
 }
@@ -1189,13 +1192,9 @@ pub(crate) fn execute_analysis_cleanup_selections(
         .iter()
         .map(|selection| selection.finding_id.clone())
         .collect::<Vec<_>>();
-    let candidates = resolve_analysis_candidates_for_cleanup(db, job_id, selections, true)?;
-    let result = move_cleanup_candidates_to_safe_trash_for_candidates(
-        ids.clone(),
-        &candidates,
-        db,
-        app_data_dir,
-    )?;
+    let (candidates, findings) = resolve_cleanup_selection(db, job_id, selections, true)?;
+    let result =
+        move_cleanup_candidates(ids.clone(), &candidates, db, app_data_dir, Some(&findings))?;
     let consumed = successful_cleanup_ids(&ids, &result);
     mark_analysis_candidates_consumed(db, &consumed);
     Ok(result)
@@ -1224,6 +1223,16 @@ pub(crate) fn resolve_analysis_candidates_for_cleanup(
     selections: &[CleanupFindingSelection],
     require_executable: bool,
 ) -> Result<Vec<StorageCandidate>, String> {
+    resolve_cleanup_selection(db, job_id, selections, require_executable).map(|(rows, _)| rows)
+}
+
+fn resolve_cleanup_selection(
+    db: &Database,
+    job_id: &str,
+    selections: &[CleanupFindingSelection],
+    require_executable: bool,
+) -> Result<(Vec<StorageCandidate>, Vec<AnalysisFindingDto>), String> {
+    let mut findings = Vec::with_capacity(selections.len());
     let run = db
         .get_analysis_run(job_id.trim())
         .map_err(|error| error.to_string())?;
@@ -1296,8 +1305,9 @@ pub(crate) fn resolve_analysis_candidates_for_cleanup(
             ));
         }
         candidates.push(candidate);
+        findings.push(finding);
     }
-    Ok(candidates)
+    Ok((candidates, findings))
 }
 
 pub(crate) fn preview_analysis_cleanup_selections(
@@ -1384,9 +1394,9 @@ pub(crate) fn authorize_cleanup_candidate(
     }
     // Saved Safe flags and acknowledged Review decisions are not evidence that
     // an ambiguously named directory contains regenerable output.
-    if generated_output_requires_review(Path::new(&candidate.path)) {
+    if cleanup_name_requires_review(Path::new(&candidate.path)) {
         return Err(format!(
-            "Generated output name has no independent cleanup safety evidence: {}",
+            "Candidate name has no independent cleanup safety evidence: {}",
             finding.id
         ));
     }
@@ -1477,7 +1487,7 @@ pub(crate) fn storage_candidate_from_analysis_finding(
         .get("trashAllowed")
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(finding.executable);
-    let needs_review = generated_output_requires_review(path_ref);
+    let needs_review = cleanup_name_requires_review(path_ref);
     let mut candidate = StorageCandidate {
         id: finding.id.clone(),
         path,
@@ -1865,6 +1875,19 @@ pub fn move_cleanup_candidates_to_safe_trash_for_candidates(
     db: &Database,
     app_data_dir: Option<&Path>,
 ) -> Result<CleanupExecutionResult, String> {
+    // Compatibility helper for native filesystem fixtures. Desktop execution
+    // always supplies the exact findings authorized by the selection resolver.
+    move_cleanup_candidates(ids, candidates, db, app_data_dir, None)
+}
+
+fn move_cleanup_candidates(
+    ids: Vec<String>,
+    candidates: &[StorageCandidate],
+    db: &Database,
+    app_data_dir: Option<&Path>,
+    findings: Option<&[AnalysisFindingDto]>,
+) -> Result<CleanupExecutionResult, String> {
+    let mut admission = Vec::new();
     crate::fs_safety::platform_support::ensure_supported_cleanup_mutation()
         .map_err(|error| error.to_string())?;
     let by_id = candidates
@@ -1881,8 +1904,6 @@ pub fn move_cleanup_candidates_to_safe_trash_for_candidates(
         logs: Vec::new(),
     };
     let mut items = Vec::new();
-    // Keep the live volume proof for this attempt. Historical Windows
-    // journals do not use the macOS source-volume provenance field.
     let mut prepared = Vec::new();
 
     for (index, id) in ids.into_iter().enumerate() {
@@ -1960,27 +1981,28 @@ pub fn move_cleanup_candidates_to_safe_trash_for_candidates(
                 continue;
             }
         }
-        if let Some(finding) = db
-            .get_analysis_finding(&candidate.id)
-            .map_err(|e| e.to_string())?
-        {
-            if finding.status != "active"
-                || !crate::analysis::finding_identity_matches(db, &finding)
-            {
-                result.skipped += 1;
-                result.logs.push(CleanupExecutionLog {
-                    candidate_id: Some(id.clone()),
-                    path: candidate.path.clone(),
-                    name: candidate.name.clone(),
-                    size: candidate.size,
-                    status: "skipped".into(),
-                    message: "cleanup_finding_changed_before_journal".into(),
-                    item_id: None,
-                    trash_path: None,
-                });
-                continue;
+        let finding = if let Some(rows) = findings {
+            Some(
+                rows.get(index)
+                    .filter(|f| {
+                        f.id == candidate.id && f.path_snapshot.as_ref() == Some(&candidate.path)
+                    })
+                    .ok_or("cleanup_selection_mismatch")?
+                    .clone(),
+            )
+        } else {
+            let row = db
+                .get_analysis_finding(&candidate.id)
+                .map_err(|e| e.to_string())?;
+            if let Some(row) = &row {
+                let mut current = storage_candidate_from_analysis_finding(row)?;
+                authorize_cleanup_candidate(row, &mut current, None)?;
+                if current.path != candidate.path {
+                    return Err("cleanup_selection_mismatch".into());
+                }
             }
-        }
+            row
+        };
         let fingerprint = match safe_trash_operation_fingerprint(source, None, None) {
             Ok(fingerprint) => fingerprint,
             Err(error) => {
@@ -1998,6 +2020,32 @@ pub fn move_cleanup_candidates_to_safe_trash_for_candidates(
                 continue;
             }
         };
+        if let Some(row) = &finding {
+            if row.status != "active"
+                || !cleanup_proof::matches_selection(row, &fingerprint)
+                || !crate::analysis::finding_identity_matches(db, row)
+            {
+                result.skipped += 1;
+                result.logs.push(CleanupExecutionLog {
+                    candidate_id: Some(id.clone()),
+                    path: candidate.path.clone(),
+                    name: candidate.name.clone(),
+                    size: candidate.size,
+                    status: "skipped".into(),
+                    message: "cleanup_finding_changed_before_journal".into(),
+                    item_id: None,
+                    trash_path: None,
+                });
+                continue;
+            }
+        }
+        let subtree = finding
+            .as_ref()
+            .and_then(|row| row.identity_snapshot["subtree"].as_str())
+            .map(str::to_owned);
+        if let Some(row) = finding {
+            admission.push(row);
+        }
         let item = CleanupTrashItem {
             id: item_id.clone(),
             batch_id: batch_id.clone(),
@@ -2010,11 +2058,7 @@ pub fn move_cleanup_candidates_to_safe_trash_for_candidates(
             status: "pending".to_string(),
             message: Some("Pending move to Fylura Safe Trash.".to_string()),
             source_modified_ns: fingerprint.modified_ns.map(|value| value.to_string()),
-            source_platform_volume_id: if cfg!(target_os = "macos") {
-                fingerprint.platform_volume_id.clone()
-            } else {
-                None
-            },
+            source_platform_volume_id: fingerprint.platform_volume_id.clone(),
             source_platform_file_id: fingerprint.platform_file_id.clone(),
             source_quick_hash: fingerprint.quick_hash,
             source_full_hash: fingerprint.full_hash.clone(),
@@ -2035,7 +2079,7 @@ pub fn move_cleanup_candidates_to_safe_trash_for_candidates(
             claim_platform_file_id: fingerprint.platform_file_id.clone(),
             claim_full_hash: fingerprint.full_hash.clone(),
         };
-        prepared.push((candidate.id.clone(), fingerprint.platform_volume_id));
+        prepared.push((candidate.id.clone(), subtree));
         items.push(item);
     }
 
@@ -2044,20 +2088,25 @@ pub fn move_cleanup_candidates_to_safe_trash_for_candidates(
         let root = candidates
             .first()
             .and_then(|candidate| Path::new(&candidate.path).parent().map(normalize_path));
-        db.save_cleanup_trash_batch(&CleanupTrashBatch {
-            id: batch_id.clone(),
-            created_at: moved_at.clone(),
-            root: root.clone(),
-            total_items: items.len(),
-            total_size: items.iter().map(|item| item.size).sum(),
-            status: "pending".to_string(),
-            items: items.clone(),
-        })
+        db.admit_cleanup_trash_batch(
+            &CleanupTrashBatch {
+                id: batch_id.clone(),
+                created_at: moved_at.clone(),
+                root: root.clone(),
+                total_items: items.len(),
+                total_size: items.iter().map(|item| item.size).sum(),
+                status: "pending".to_string(),
+                items: items.clone(),
+            },
+            &admission,
+        )
         .map_err(|error| {
             format!("failed to persist safe-trash journal before moving files: {error}")
         })?;
 
-        for (item, (candidate_id, source_volume)) in items.iter_mut().zip(prepared) {
+        for (item, (candidate_id, subtree)) in items.iter_mut().zip(prepared) {
+            let mut expected = item.clone();
+            let source_volume = item.source_platform_volume_id.clone();
             let move_result = {
                 let original_path = item.original_path.clone();
                 let trash_path = item.trash_path.clone();
@@ -2070,37 +2119,79 @@ pub fn move_cleanup_candidates_to_safe_trash_for_candidates(
                     platform_file_id: item.source_platform_file_id.clone(),
                 };
                 let claim_path = item.source_claim_path.clone();
-                let actual_paths = std::cell::RefCell::new(None::<(PathBuf, PathBuf)>);
+                let actual_paths =
+                    std::cell::RefCell::new(None::<(PathBuf, PathBuf, Option<PathBuf>)>);
+                let mut source_claimed = false;
                 let mut phase_observer = |event: crate::fs_safety::FileOperationEvent| {
-                    let crate::fs_safety::FileOperationEvent::Phase(phase) = event else {
-                        return Ok(());
+                    use crate::fs_safety::{AtomicMoveError, FileOperationEvent};
+                    if let Some((source, target, claim)) = actual_paths.borrow().as_ref() {
+                        item.original_path = normalize_path(source);
+                        item.trash_path = normalize_path(target);
+                        if let Some(claim) = claim {
+                            item.source_claim_path = Some(normalize_path(claim));
+                        }
+                    }
+                    let phase = match event {
+                        FileOperationEvent::Phase(phase) => phase,
+                        FileOperationEvent::Published(receipt) => {
+                            bind_trash_publication(item, &receipt)?;
+                            "target_committed".to_owned()
+                        }
+                        _ => return Ok(()),
                     };
-                    if let Some((actual_source, actual_target)) = actual_paths.borrow().clone() {
-                        item.original_path = normalize_path(&actual_source);
-                        item.trash_path = normalize_path(&actual_target);
+                    if let Some(proof) = subtree.as_deref() {
+                        // Portable copies retire the source only after publication.
+                        // A changed descendant blocks retirement even on that path.
+                        source_claimed |= phase == "source_claimed";
+                        let check = match phase.as_str() {
+                            "source_claimed" | "source_cleanup_pending" if source_claimed => Some(
+                                item.source_claim_path
+                                    .as_deref()
+                                    .ok_or(AtomicMoveError::SourceChanged)?,
+                            ),
+                            "source_cleanup_pending" => Some(item.original_path.as_str()),
+                            _ => None,
+                        };
+                        if check.is_some_and(|path| {
+                            cleanup_proof::directory_proof(Path::new(path)).as_deref()
+                                != Some(proof)
+                        }) {
+                            return Err(if phase == "source_claimed" {
+                                AtomicMoveError::SourceChanged
+                            } else {
+                                AtomicMoveError::TargetCommittedSourceCleanupPending
+                            });
+                        }
                     }
                     item.operation_phase = phase.to_string();
                     item.status = "pending".to_string();
                     item.message = Some(format!("Safe Trash operation phase: {phase}."));
-                    db.update_cleanup_trash_item_status(item).map_err(|error| {
-                        if matches!(
-                            phase.as_str(),
-                            "target_committed" | "source_cleanup_pending" | "completed"
-                        ) {
-                            crate::fs_safety::AtomicMoveError::TargetCommittedDurabilityUnknown
-                        } else {
-                            crate::fs_safety::AtomicMoveError::SourceClaimRecoveryRequired(format!(
-                                "safe-trash journal phase persistence failed: {error}"
-                            ))
-                        }
-                    })?;
+                    db.save_cleanup_restore_transition(&mut expected, item)
+                        .map_err(|error| {
+                            if matches!(
+                                phase.as_str(),
+                                "target_committed" | "source_cleanup_pending" | "completed"
+                            ) {
+                                crate::fs_safety::AtomicMoveError::TargetCommittedDurabilityUnknown
+                            } else {
+                                crate::fs_safety::AtomicMoveError::SourceClaimRecoveryRequired(
+                                    format!("safe-trash journal phase persistence failed: {error}"),
+                                )
+                            }
+                        })?;
                     Ok(())
                 };
                 let mut actual_path_observer =
-                    |actual_source: &Path, actual_target: &Path, _actual_claim: Option<&Path>| {
+                    |actual_source: &Path, actual_target: &Path, actual_claim: Option<&Path>| {
+                        if subtree.as_deref().is_some_and(|proof| {
+                            cleanup_proof::directory_proof(actual_source).as_deref() != Some(proof)
+                        }) {
+                            return Err(crate::fs_safety::AtomicMoveError::SourceChanged);
+                        }
                         actual_paths.replace(Some((
                             actual_source.to_path_buf(),
                             actual_target.to_path_buf(),
+                            actual_claim.map(Path::to_owned),
                         )));
                         Ok(())
                     };
@@ -2112,7 +2203,7 @@ pub fn move_cleanup_candidates_to_safe_trash_for_candidates(
                     Some(&mut phase_observer),
                     Some(&mut actual_path_observer),
                 );
-                if let Some((actual_source, actual_target)) = actual_paths.into_inner() {
+                if let Some((actual_source, actual_target, _)) = actual_paths.into_inner() {
                     item.original_path = normalize_path(&actual_source);
                     item.trash_path = normalize_path(&actual_target);
                 }
@@ -2141,13 +2232,7 @@ pub fn move_cleanup_candidates_to_safe_trash_for_candidates(
                                     .to_string(),
                             )
                         }
-                        Ok(trash_fingerprint) => {
-                            item.trash_modified_ns =
-                                trash_fingerprint.modified_ns.map(|value| value.to_string());
-                            item.trash_platform_volume_id = trash_fingerprint.platform_volume_id;
-                            item.trash_platform_file_id = trash_fingerprint.platform_file_id;
-                            item.trash_quick_hash = trash_fingerprint.quick_hash;
-                            item.trash_full_hash = trash_fingerprint.full_hash;
+                        Ok(_) => {
                             item.identity_status = "mismatch".to_string();
                             result.failed += 1;
                             item.operation_phase = "target_committed".to_string();
@@ -2202,9 +2287,10 @@ pub fn move_cleanup_candidates_to_safe_trash_for_candidates(
             }
             item.status = status.to_string();
             item.message = Some(message.clone());
-            db.update_cleanup_trash_item_status(item).map_err(|error| {
-                format!("safe-trash item moved but journal update failed: {error}")
-            })?;
+            db.save_cleanup_restore_transition(&mut expected, item)
+                .map_err(|error| {
+                    format!("safe-trash item moved but journal update failed: {error}")
+                })?;
             result.logs.push(CleanupExecutionLog {
                 candidate_id: Some(candidate_id),
                 path: item.original_path.clone(),
@@ -2217,21 +2303,8 @@ pub fn move_cleanup_candidates_to_safe_trash_for_candidates(
             });
         }
 
-        let status = if result.failed > 0 {
-            "partial_failed"
-        } else {
-            "success"
-        };
-        db.save_cleanup_trash_batch(&CleanupTrashBatch {
-            id: batch_id,
-            created_at: moved_at,
-            root,
-            total_items: items.len(),
-            total_size: items.iter().map(|item| item.size).sum(),
-            status: status.to_string(),
-            items,
-        })
-        .map_err(|error| error.to_string())?;
+        // Every item CAS has already recomputed its batch aggregate.
+        // A Restore may have completed since then. Never replay these rows.
     }
 
     Ok(result)
@@ -2408,6 +2481,27 @@ fn restore_cleanup_item(
     original_item: CleanupTrashItem,
     cancel: &AtomicBool,
 ) -> Result<CleanupRestoreLog, DbError> {
+    restore_cleanup_item_with(db, original_item, cancel, move_path_to_restore_location)
+}
+
+struct RestoreTransfer<'a> {
+    trash: &'a Path,
+    original: &'a Path,
+    claim: &'a Path,
+    expected: SafeTrashExpectedIdentity,
+    cancel: &'a AtomicBool,
+}
+
+fn restore_cleanup_item_with(
+    db: &Database,
+    original_item: CleanupTrashItem,
+    cancel: &AtomicBool,
+    transfer: impl FnOnce(
+        RestoreTransfer<'_>,
+        &mut crate::fs_safety::PhaseObserver<'_>,
+        &mut crate::fs_safety::ActualPathObserver<'_>,
+    ) -> Result<AtomicMoveMethod, SafeTrashMutationError>,
+) -> Result<CleanupRestoreLog, DbError> {
     let log = |status: &str, message: &str| {
         cleanup_restore_log(&original_item.id, Some(&original_item), status, message)
     };
@@ -2508,6 +2602,7 @@ fn restore_cleanup_item(
     item.message = Some("Safe Trash restore is journaled before filesystem mutation.".into());
     db.save_cleanup_restore_transition(&mut expected, &item)?;
 
+    let mut publication = None;
     let restore_result = {
         let expected_identity = SafeTrashExpectedIdentity {
             size: item.size,
@@ -2517,13 +2612,54 @@ fn restore_cleanup_item(
             quick_hash: item.trash_quick_hash.clone(),
             full_hash: item.trash_full_hash.clone(),
         };
+        // Coordination may rebind the claim. Persist changed paths via the
+        // same compare-and-swap before allowing the filesystem to proceed.
+        let journal = std::cell::RefCell::new((&mut expected, &mut item));
+        let mut actual_paths = |source: &Path, target: &Path, claim: Option<&Path>| {
+            let mut journal = journal.borrow_mut();
+            let (expected, item) = &mut *journal;
+            item.trash_path = normalize_path(source);
+            item.original_path = normalize_path(target);
+            if let Some(claim) = claim {
+                item.source_claim_path = Some(normalize_path(claim));
+            }
+            if item != expected {
+                db.save_cleanup_restore_transition(expected, item)
+                    .map_err(|error| {
+                        crate::fs_safety::AtomicMoveError::SourceClaimRecoveryRequired(format!(
+                            "safe-trash restore path persistence failed: {error}"
+                        ))
+                    })?;
+            }
+            Ok(())
+        };
         let mut phase_observer = |event: crate::fs_safety::FileOperationEvent| {
-            let crate::fs_safety::FileOperationEvent::Phase(phase) = event else {
-                return Ok(());
+            use crate::fs_safety::{AtomicMoveError, FileOperationEvent};
+            let mut journal = journal.borrow_mut();
+            let (expected, item) = &mut *journal;
+            let phase = match event {
+                FileOperationEvent::Phase(phase) => phase,
+                FileOperationEvent::Published(receipt) => {
+                    if publication.is_some() {
+                        return Err(AtomicMoveError::TargetCommittedIdentityMismatch);
+                    }
+                    validate_restore_publication(item, trash_is_dir, &receipt)?;
+                    // A copied destination has no dedicated identity fields on
+                    // this journal. Keep both historical identity pairs intact
+                    // and record the recovery boundary before source retirement.
+                    if receipt.method == AtomicMoveMethod::CrossVolumeCopyCommit {
+                        // Only the live receipt can clear this review state.
+                        item.status = "manual_review".into();
+                        item.identity_status = "restore_pending_recovery".into();
+                    }
+                    publication = Some(receipt);
+                    "target_committed".to_owned()
+                }
+                _ => return Ok(()),
             };
             item.operation_phase = phase.to_string();
             item.message = Some(format!("Safe Trash restore phase: {phase}."));
-            db.save_cleanup_restore_transition(&mut expected, &item)
+            db.save_cleanup_restore_transition(expected, item)
                 .map_err(|error| {
                     if matches!(
                         phase.as_str(),
@@ -2537,23 +2673,26 @@ fn restore_cleanup_item(
                     }
                 })
         };
-        move_path_to_restore_location(
-            trash_path,
-            original,
-            expected_identity,
-            Some(&restore_claim_path),
-            Some(&mut phase_observer),
-            cancel,
+        transfer(
+            RestoreTransfer {
+                trash: trash_path,
+                original,
+                expected: expected_identity,
+                claim: &restore_claim_path,
+                cancel,
+            },
+            &mut phase_observer,
+            &mut actual_paths,
         )
     };
     match restore_result {
-        Ok(()) => {
+        Ok(method) => {
             let phase = if item.operation_phase == "source_cleanup_pending" {
                 "source_cleanup_pending"
             } else {
                 "target_committed"
             };
-            let message = match safe_trash_restore_identity_check(&item, original, trash_is_dir) {
+            let message = match safe_trash_restore_identity_check(&item, Path::new(&item.original_path), trash_is_dir, method, publication.as_deref()) {
                 Ok(_) => match db.finalize_successful_cleanup_restore(&mut expected, &item) {
                     Ok(()) => return Ok(already_restored(&expected)),
                     Err(error) => format!(
@@ -2574,8 +2713,13 @@ fn restore_cleanup_item(
             // Cancellation describes this request, not the object. A retry is
             // safe only after verifying all three paths and the original proof.
             let rolled_back = !error.requires_recovery()
+                && item.original_path == original_item.original_path
+                && item.trash_path == original_item.trash_path
                 && path_confirmed_missing(original)
-                && path_confirmed_missing(&restore_claim_path)
+                && item
+                    .source_claim_path
+                    .as_deref()
+                    .is_some_and(|path| path_confirmed_missing(Path::new(path)))
                 && safe_trash_restore_source_identity_check(&original_item, trash_path).is_ok();
             let status = if rolled_back {
                 item = original_item.clone();
@@ -2659,6 +2803,12 @@ pub fn reconcile_pending_cleanup_journal(db: &Database) -> Result<usize, String>
             "restore_pending" | "restore_pending_recovery"
         ) {
             let previous_phase = item.operation_phase.clone();
+            // Missing claim metadata is not evidence that the claim is gone.
+            let claim_state = if restore_claim_proof_complete(item) {
+                claim_state
+            } else {
+                JournalPathState::Unreadable
+            };
             let decision = classify_cleanup_restore_reconciliation(
                 original_state,
                 trash_state,
@@ -2738,30 +2888,14 @@ pub fn reconcile_pending_cleanup_journal(db: &Database) -> Result<usize, String>
                     && item.operation_phase != "manual_review"
                     && item.identity_status != "mismatch" =>
                 {
-                    if let Ok(trash_fingerprint) = crate::file_ops::file_identity_fingerprint(trash)
-                    {
-                        item.trash_modified_ns =
-                            trash_fingerprint.modified_ns.map(|value| value.to_string());
-                        item.trash_platform_volume_id = trash_fingerprint.platform_volume_id;
-                        item.trash_platform_file_id = trash_fingerprint.platform_file_id;
-                        item.trash_quick_hash = trash_fingerprint.quick_hash;
-                        item.trash_full_hash = trash_fingerprint.full_hash;
-                        item.identity_status = "verified".to_string();
-                        item.status = "moved".to_string();
-                        item.operation_phase = "completed".to_string();
-                        item.message = Some(
-                            "Recovered an interrupted Safe Trash journal after restart."
-                                .to_string(),
-                        );
-                    } else {
-                        item.status = "pending".to_string();
-                        item.operation_phase = "manual_review".to_string();
-                        item.identity_status = "unverifiable".to_string();
-                        item.message = Some(
-                            "Interrupted Safe Trash destination identity is unverifiable; manual review is required."
-                                .to_string(),
-                        );
-                    }
+                    // The target was matched against the original durable proof.
+                    // A second pathname observation must never replace that proof.
+                    item.identity_status = "verified".to_string();
+                    item.status = "moved".to_string();
+                    item.operation_phase = "completed".to_string();
+                    item.message = Some(
+                        "Recovered an interrupted Safe Trash journal after restart.".to_string(),
+                    );
                 }
                 (
                     JournalPathState::Missing,
@@ -2858,8 +2992,8 @@ fn classify_cleanup_restore_reconciliation(
     trash_state: JournalPathState,
     claim_state: JournalPathState,
     current_phase: &str,
-    _current_status: &str,
-    _current_identity_status: &str,
+    current_status: &str,
+    current_identity_status: &str,
 ) -> CleanupRestoreReconciliationDecision {
     if matches!(
         claim_state,
@@ -2912,7 +3046,9 @@ fn classify_cleanup_restore_reconciliation(
     }
 
     match (original_state, trash_state, claim_state) {
-        (JournalPathState::Matches, JournalPathState::Missing, JournalPathState::Missing) => {
+        (JournalPathState::Matches, JournalPathState::Missing, JournalPathState::Missing)
+            if current_status == "pending"
+                && matches!(current_phase, "completed" | "target_committed" | "source_cleanup_pending") => {
             CleanupRestoreReconciliationDecision {
                 status: "restored",
                 operation_phase: "completed",
@@ -2922,7 +3058,10 @@ fn classify_cleanup_restore_reconciliation(
                 restored: true,
             }
         }
-        (JournalPathState::Missing, JournalPathState::Matches, JournalPathState::Missing) => {
+        (JournalPathState::Missing, JournalPathState::Matches, JournalPathState::Missing)
+            if current_status == "pending"
+                && current_identity_status == "restore_pending"
+                && matches!(current_phase, "prepared" | "source_claimed" | "copying" | "rolled_back") => {
             CleanupRestoreReconciliationDecision {
                 status: "moved",
                 operation_phase: "rolled_back",
@@ -3071,6 +3210,11 @@ pub fn is_cleanup_execution_forbidden(path: &Path, app_data_dir: Option<&Path>) 
         return true;
     }
 
+    if fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir())
+        && cleanup_proof::directory_proof(path).is_none()
+    {
+        return true;
+    }
     if is_current_user_temp_path(path) {
         let metadata = match fs::symlink_metadata(path) {
             Ok(metadata) => metadata,
@@ -3101,7 +3245,7 @@ pub fn is_cleanup_execution_forbidden(path: &Path, app_data_dir: Option<&Path>) 
         || is_appdata_core_path_text(&lower)
         || is_browser_profile_path(&lower)
         || is_chat_database_path(&lower, &extension)
-        || is_database_extension(&extension)
+        || cleanup_proof::database_name(path)
 }
 
 pub fn cleanup_preview_items_for_candidates(
@@ -3116,7 +3260,7 @@ pub fn cleanup_preview_items_for_candidates(
             candidate.tier == CleanupTier::Safe
                 && candidate.trash_allowed
                 && candidate.suggested_action == CleanupActionKind::MoveToTrash
-                && !generated_output_requires_review(Path::new(&candidate.path))
+                && !cleanup_name_requires_review(Path::new(&candidate.path))
                 && !is_forbidden_storage_path(Path::new(&candidate.path), &[])
         })
         .map(cleanup_preview_item)
@@ -3154,7 +3298,7 @@ fn cleanup_candidate_can_enter_operation_preview(
     candidate.tier == CleanupTier::Safe
         && candidate.trash_allowed
         && candidate.suggested_action == CleanupActionKind::MoveToTrash
-        && !generated_output_requires_review(path)
+        && !cleanup_name_requires_review(path)
         && path.exists()
         && !is_cleanup_execution_forbidden(path, app_data_dir)
 }
@@ -3840,7 +3984,12 @@ where
             };
         }
         context.candidates.extend(candidate);
-        return stats;
+        // Keep the leaf's own risk classification while excluding every
+        // enclosing directory, including zero-byte databases and WAL files.
+        return ScanPathStats {
+            has_special_entry: stats.has_special_entry || cleanup_proof::database_name(path),
+            ..stats
+        };
     }
 
     if !metadata.is_dir() {
@@ -3933,7 +4082,6 @@ fn candidate_for_stats(
 ) -> Option<StorageCandidate> {
     // A parent must not turn a measured cloud subtree or skipped entry
     // back into a movable candidate. Ordinary siblings remain independent.
-    #[cfg(windows)]
     if stats.has_special_entry {
         return None;
     }
@@ -4136,7 +4284,8 @@ fn collect_temp_tree_stats(path: &Path) -> ScanPathStats {
         },
         latest_modified: metadata.modified().ok(),
         ownership: temp_ownership(&metadata),
-        has_special_entry: !matches!(kind, TempEntryKind::RegularFile | TempEntryKind::Directory),
+        has_special_entry: cleanup_proof::database_name(path)
+            || !matches!(kind, TempEntryKind::RegularFile | TempEntryKind::Directory),
     };
     if metadata.is_dir() {
         #[cfg(target_os = "macos")]
@@ -4310,7 +4459,9 @@ fn classify_candidate_with_temp_text(
                     .to_string(),
             ),
         )
-    } else if is_installer_residue(&lower, &extension) {
+    } else if is_download_installer_name(path)
+        && fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
+    {
         (
             CleanupTier::Safe,
             "Installer residue".to_string(),
@@ -4398,18 +4549,21 @@ fn cleanup_preview_item(candidate: &StorageCandidate) -> CleanupPreviewItem {
 
 impl Database {
     pub fn save_cleanup_trash_batch(&self, batch: &CleanupTrashBatch) -> Result<(), DbError> {
+        self.admit_cleanup_trash_batch(batch, &[])
+    }
+
+    fn admit_cleanup_trash_batch(
+        &self,
+        batch: &CleanupTrashBatch,
+        expected: &[AnalysisFindingDto],
+    ) -> Result<(), DbError> {
         let mut conn = self.journal_conn()?;
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        Self::validate_cleanup_admission(&tx, expected)?;
         tx.execute(
             r#"
             INSERT INTO cleanup_trash_batches (id, created_at, root, total_items, total_size, status)
             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-            ON CONFLICT(id) DO UPDATE SET
-                created_at = excluded.created_at,
-                root = excluded.root,
-                total_items = excluded.total_items,
-                total_size = excluded.total_size,
-                status = excluded.status
             "#,
             params![
                 batch.id,
@@ -4433,32 +4587,6 @@ impl Database {
                     claim_platform_file_id, claim_full_hash
                 )
                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)
-                ON CONFLICT(id) DO UPDATE SET
-                    batch_id = excluded.batch_id,
-                    original_path = excluded.original_path,
-                    trash_path = excluded.trash_path,
-                    name = excluded.name,
-                    size = excluded.size,
-                    moved_at = excluded.moved_at,
-                    restored_at = excluded.restored_at,
-                    status = excluded.status,
-                    message = excluded.message,
-                    source_modified_ns = excluded.source_modified_ns,
-                    source_platform_volume_id = excluded.source_platform_volume_id,
-                    source_platform_file_id = excluded.source_platform_file_id,
-                    source_quick_hash = excluded.source_quick_hash,
-                    source_full_hash = excluded.source_full_hash,
-                    trash_modified_ns = excluded.trash_modified_ns,
-                    trash_platform_volume_id = excluded.trash_platform_volume_id,
-                    trash_platform_file_id = excluded.trash_platform_file_id,
-                    trash_quick_hash = excluded.trash_quick_hash,
-                    trash_full_hash = excluded.trash_full_hash,
-                    identity_status = excluded.identity_status,
-                    source_claim_path = excluded.source_claim_path,
-                    operation_phase = excluded.operation_phase,
-                    claim_created_at = excluded.claim_created_at,
-                    claim_platform_file_id = excluded.claim_platform_file_id,
-                    claim_full_hash = excluded.claim_full_hash
                 "#,
             )?;
             for item in &batch.items {
@@ -4637,10 +4765,10 @@ impl Database {
                OR (
                     status = 'manual_review'
                     AND identity_status IN ('pending_recovery', 'restore_pending', 'restore_pending_recovery')
-                    AND operation_phase IN (
+                    AND (operation_phase IN (
                         'prepared', 'source_claimed', 'copying',
                         'target_committed', 'source_cleanup_pending', 'manual_review'
-                    )
+                    ) OR (identity_status = 'restore_pending_recovery' AND operation_phase = 'completed'))
                )
             ORDER BY moved_at ASC
             "#,
@@ -4750,7 +4878,8 @@ fn update_cleanup_trash_item_status_tx(
             operation_phase = ?17,
             claim_created_at = ?18,
             claim_platform_file_id = ?19,
-            claim_full_hash = ?20
+            claim_full_hash = ?20,
+            original_path = ?22, trash_path = ?23
         WHERE id = ?1 AND batch_id = ?21 AND status <> 'restored'
         "#,
         params![
@@ -4774,7 +4903,9 @@ fn update_cleanup_trash_item_status_tx(
             item.claim_created_at,
             item.claim_platform_file_id,
             item.claim_full_hash,
-            item.batch_id
+            item.batch_id,
+            item.original_path,
+            item.trash_path
         ],
     )?;
     if updated != 1 {
@@ -4878,6 +5009,22 @@ struct SafeTrashExpectedIdentity {
     full_hash: Option<String>,
 }
 
+impl From<&SafeTrashExpectedIdentity> for crate::fs_safety::ExpectedFileIdentity {
+    fn from(expected_identity: &SafeTrashExpectedIdentity) -> Self {
+        Self {
+            size: expected_identity.size,
+            modified_ns: expected_identity
+                .modified_ns
+                .as_deref()
+                .and_then(|value| value.parse::<i128>().ok()),
+            platform_volume_id: expected_identity.platform_volume_id.clone(),
+            platform_file_id: expected_identity.platform_file_id.clone(),
+            sample_hash: expected_identity.quick_hash.clone(),
+            full_hash: expected_identity.full_hash.clone(),
+        }
+    }
+}
+
 enum SafeTrashOperation<'a> {
     MoveToTrash,
     Restore(&'a AtomicBool),
@@ -4903,23 +5050,19 @@ fn move_path_to_safe_trash(
 }
 
 fn move_path_to_restore_location(
-    trash_path: &Path,
-    original: &Path,
-    expected: SafeTrashExpectedIdentity,
-    planned_claim_path: Option<&Path>,
-    phase_observer: Option<&mut crate::fs_safety::PhaseObserver<'_>>,
-    cancel: &AtomicBool,
-) -> Result<(), SafeTrashMutationError> {
+    request: RestoreTransfer<'_>,
+    phase_observer: &mut crate::fs_safety::PhaseObserver<'_>,
+    actual_paths: &mut crate::fs_safety::ActualPathObserver<'_>,
+) -> Result<AtomicMoveMethod, SafeTrashMutationError> {
     move_path_with_copy_fallback(
-        trash_path,
-        original,
-        &expected,
-        planned_claim_path,
-        phase_observer,
-        None,
-        SafeTrashOperation::Restore(cancel),
+        request.trash,
+        request.original,
+        &request.expected,
+        Some(request.claim),
+        Some(phase_observer),
+        Some(actual_paths),
+        SafeTrashOperation::Restore(request.cancel),
     )
-    .map(|_| ())
 }
 
 fn move_path_with_copy_fallback(
@@ -4941,17 +5084,7 @@ fn move_path_with_copy_fallback(
     if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
         return Err(crate::fs_safety::AtomicMoveError::Cancelled.into());
     }
-    let expected = crate::fs_safety::ExpectedFileIdentity {
-        size: expected_identity.size,
-        modified_ns: expected_identity
-            .modified_ns
-            .as_deref()
-            .and_then(|value| value.parse::<i128>().ok()),
-        platform_volume_id: expected_identity.platform_volume_id.clone(),
-        platform_file_id: expected_identity.platform_file_id.clone(),
-        sample_hash: expected_identity.quick_hash.clone(),
-        full_hash: expected_identity.full_hash.clone(),
-    };
+    let expected = crate::fs_safety::ExpectedFileIdentity::from(expected_identity);
     if let Some(parent) = target.parent() {
         #[cfg(target_os = "macos")]
         {
@@ -5174,8 +5307,9 @@ fn is_dependency_or_cache_basename(name: &str) -> bool {
 
 // A saved Safe flag, folder name or AI suggestion cannot establish that
 // user content is reproducible. Recheck on projection, preview and execution.
-fn generated_output_requires_review(path: &Path) -> bool {
-    if !is_generated_dir_name(path) {
+fn cleanup_name_requires_review(path: &Path) -> bool {
+    // Older scans also classified directories by installer suffix alone.
+    if !is_generated_dir_name(path) && !is_download_installer_name(path) {
         return false;
     }
     if is_current_user_temp_path(path) {
@@ -5204,8 +5338,11 @@ fn is_package_cache_path(lower: &str) -> bool {
         || lower.contains("/.m2/repository/")
 }
 
-fn is_installer_residue(lower: &str, extension: &str) -> bool {
-    is_downloads_path(lower) && matches!(extension, "msi" | "dmg" | "pkg")
+fn is_download_installer_name(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "msi" | "dmg" | "pkg"))
+        && is_downloads_path(&normalize_path(path).to_ascii_lowercase())
 }
 
 fn is_downloads_path(lower: &str) -> bool {
@@ -5450,7 +5587,7 @@ mod temp_safety_tests {
         fs::remove_dir_all(root).unwrap();
     }
 
-    fn safe_trash_restore_test_item() -> CleanupTrashItem {
+    pub(super) fn safe_trash_restore_test_item() -> CleanupTrashItem {
         CleanupTrashItem {
             id: "safe-trash-test-item".to_string(),
             batch_id: "safe-trash-test-batch".to_string(),
@@ -5497,7 +5634,7 @@ mod temp_safety_tests {
             &same_volume,
             false,
             false,
-            "trash-full"
+            AtomicMoveMethod::SameVolumeNoReplace
         )
         .is_ok());
 
@@ -5511,7 +5648,7 @@ mod temp_safety_tests {
             &cross_volume,
             false,
             false,
-            "trash-full"
+            AtomicMoveMethod::CrossVolumeCopyCommit
         )
         .is_ok());
 
@@ -5525,9 +5662,9 @@ mod temp_safety_tests {
             &unknown_volume,
             false,
             false,
-            "trash-full"
+            AtomicMoveMethod::CrossVolumeCopyCommit
         )
-        .is_ok());
+        .is_err());
 
         let hash_mismatch = crate::file_ops::FileIdentityFingerprint {
             full_hash: Some("wrong-full".to_string()),
@@ -5538,7 +5675,7 @@ mod temp_safety_tests {
             &hash_mismatch,
             false,
             false,
-            "trash-full",
+            AtomicMoveMethod::CrossVolumeCopyCommit,
         )
         .expect_err("cross-volume hash mismatch must fail closed");
         assert_eq!(
@@ -5555,7 +5692,7 @@ mod temp_safety_tests {
             &unreadable,
             false,
             false,
-            "trash-full",
+            AtomicMoveMethod::CrossVolumeCopyCommit,
         )
         .expect_err("unreadable cross-volume identity must fail closed");
         assert_eq!(
@@ -5572,7 +5709,7 @@ mod temp_safety_tests {
             &same_volume_mismatch,
             false,
             false,
-            "trash-full",
+            AtomicMoveMethod::SameVolumeNoReplace,
         )
         .expect_err("same-volume file-id mismatch must fail closed");
         assert_eq!(
@@ -5585,7 +5722,7 @@ mod temp_safety_tests {
             &cross_volume,
             false,
             true,
-            "trash-full",
+            AtomicMoveMethod::CrossVolumeCopyCommit,
         )
         .expect_err("restored object type mismatch must fail closed");
         assert_eq!(
@@ -5612,13 +5749,23 @@ mod temp_safety_tests {
         item.trash_path = target.to_string_lossy().into_owned();
         item.size = proof.size;
         item.source_modified_ns = proof.modified_ns.map(|ns| ns.to_string());
-        item.source_platform_volume_id = None;
-        item.source_platform_file_id = proof.platform_file_id;
-        item.source_quick_hash = proof.quick_hash;
-        item.source_full_hash = proof.full_hash;
+        item.source_platform_volume_id = proof.platform_volume_id.clone();
+        item.source_platform_file_id = proof.platform_file_id.clone();
+        item.source_quick_hash = proof.quick_hash.clone();
+        item.source_full_hash = proof.full_hash.clone();
         let volume = proof.platform_volume_id.as_deref();
-        fs::rename(&source, &target).unwrap();
         let same = AtomicMoveMethod::SameVolumeNoReplace;
+        let receipt = crate::fs_safety::PublishedObjectReceipt {
+            identity: crate::fs_safety::identity::capture_namespace_identity_only(&source, None)
+                .unwrap(),
+            method: same,
+            is_directory: false,
+        };
+        fs::rename(&source, &target).unwrap();
+        item.trash_platform_volume_id = None;
+        item.trash_platform_file_id = None;
+        assert!(verified_trash_destination(&item, same, volume).is_err());
+        bind_trash_publication(&mut item, &receipt).unwrap();
         assert_eq!(
             verified_trash_destination(&item, same, volume)
                 .unwrap()
@@ -5635,11 +5782,21 @@ mod temp_safety_tests {
             .unwrap();
         assert_eq!(fs::metadata(&target).unwrap().modified().unwrap(), modified);
         assert!(verified_trash_destination(&item, same, volume).is_err());
-        fs::write(&target, b"other bytes").unwrap();
-        let independent =
-            verified_trash_destination(&item, AtomicMoveMethod::CrossVolumeCopyCommit, volume)
-                .unwrap();
-        assert_ne!(independent.full_hash, item.source_full_hash);
+        let copy = AtomicMoveMethod::CrossVolumeCopyCommit;
+        assert!(verified_trash_destination(&item, copy, volume).is_err());
+        let copy_receipt = crate::fs_safety::PublishedObjectReceipt {
+            identity: crate::fs_safety::identity::capture_namespace_identity_only(&target, None)
+                .unwrap(),
+            method: copy,
+            is_directory: false,
+        };
+        bind_trash_publication(&mut item, &copy_receipt).unwrap();
+        assert_eq!(
+            verified_trash_destination(&item, copy, volume)
+                .unwrap()
+                .full_hash,
+            item.source_full_hash
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -5691,26 +5848,16 @@ mod temp_safety_tests {
         assert!(!pending_safe_trash_target_identity_matches(&item, &path)
             .expect("trash file mismatch remains readable"));
         item.trash_platform_file_id = fingerprint.platform_file_id.clone();
-        if cfg!(target_os = "macos") {
-            item.source_platform_volume_id = None;
-            assert!(
-                pending_safe_trash_source_identity_matches(&item, &path).is_err(),
-                "macOS source volume absence remains fail closed"
-            );
-            item.source_platform_volume_id = fingerprint.platform_volume_id.clone();
-        }
+        item.source_platform_volume_id = None;
+        assert!(!pending_safe_trash_source_identity_matches(&item, &path).unwrap());
+        item.source_platform_volume_id = fingerprint.platform_volume_id.clone();
 
         item.claim_platform_file_id = Some("claim-mismatch".to_string());
         assert!(!pending_safe_trash_claim_identity_matches(&item, &path)
             .expect("claim mismatch remains readable"));
         item.claim_platform_file_id = None;
-        if cfg!(target_os = "macos") {
-            assert!(!pending_safe_trash_claim_identity_matches(&item, &path)
-                .expect("missing macOS claim identity must fail closed"));
-        } else {
-            assert!(pending_safe_trash_claim_identity_matches(&item, &path)
-                .expect("missing non-macOS optional claim identity remains usable"));
-        }
+        assert!(!pending_safe_trash_claim_identity_matches(&item, &path)
+            .expect("a missing claim identity must fail closed"));
         item.source_platform_file_id = fingerprint.platform_file_id.clone();
         item.claim_platform_file_id = fingerprint.platform_file_id.clone();
         assert!(pending_safe_trash_claim_identity_matches(&item, &path)
@@ -5734,13 +5881,8 @@ mod temp_safety_tests {
         item.trash_quick_hash = None;
         item.trash_platform_file_id = None;
         item.trash_platform_volume_id = None;
-        if cfg!(target_os = "macos") {
-            assert!(!pending_safe_trash_target_identity_matches(&item, &path)
-                .expect("missing macOS target physical identity must fail closed"));
-        } else {
-            assert!(pending_safe_trash_target_identity_matches(&item, &path)
-                .expect("missing non-macOS optional target physical identity remains usable"));
-        }
+        assert!(!pending_safe_trash_target_identity_matches(&item, &path)
+            .expect("a missing target physical identity must fail closed"));
 
         fs::remove_file(&path).expect("remove matcher fixture");
     }
@@ -6154,8 +6296,11 @@ mod analysis_cleanup_contract_tests {
             )
             .expect("start cleanup fixture detector");
         let metadata = fs::symlink_metadata(path).expect("read cleanup fixture metadata");
-        let identity =
+        let mut identity =
             crate::analysis::candidate_identity(&path.to_string_lossy(), 10, Some(&metadata));
+        if metadata.is_dir() {
+            identity["subtree"] = json!(cleanup_proof::directory_proof(path).unwrap());
+        }
         db.stage_analysis_findings(
             &run.id,
             &run.scope_hash,
@@ -6232,7 +6377,7 @@ mod analysis_cleanup_contract_tests {
             .unwrap()
             .set_times(fs::FileTimes::new().set_modified(old))
             .unwrap();
-        assert!(!generated_output_requires_review(&path));
+        assert!(!cleanup_name_requires_review(&path));
         assert!(!is_cleanup_execution_forbidden(&path, None));
         fs::remove_dir_all(root).unwrap();
 
@@ -6245,8 +6390,81 @@ mod analysis_cleanup_contract_tests {
             assert_eq!(candidate.tier, CleanupTier::Safe, "{path}");
             assert!(candidate.trash_allowed);
             assert!(candidate.selected_by_default);
-            assert!(!generated_output_requires_review(Path::new(path)));
+            assert!(!cleanup_name_requires_review(Path::new(path)));
         }
+    }
+
+    #[test]
+    fn cleanup_installer_suffix_requires_a_regular_file_even_for_legacy_findings() {
+        let root = std::env::current_dir()
+            .unwrap()
+            .join(".tmp-tests")
+            .join(new_job_id("installer-directory"));
+        let downloads = root.join("Downloads");
+        let folder = downloads.join("personal.MSI");
+        let installer = downloads.join("setup.msi");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("notes.txt"), b"1234567890").unwrap();
+        fs::write(&installer, b"installer").unwrap();
+        let scan = analyze_storage_roots(vec![downloads], vec![]).unwrap();
+        assert!(!scan
+            .candidates
+            .iter()
+            .any(|candidate| { Path::new(&candidate.path) == folder && candidate.trash_allowed }));
+        assert!(scan.candidates.iter().any(|candidate| {
+            Path::new(&candidate.path) == installer && candidate.trash_allowed
+        }));
+
+        let db = Database::open(root.join("analysis.sqlite3")).unwrap();
+        let finding = durable_cleanup_finding(&db, &folder, "safe", true);
+        assert!(crate::analysis::finding_identity_matches(&db, &finding));
+        let projected = storage_candidate_from_analysis_finding(&finding).unwrap();
+        assert_eq!(projected.tier, CleanupTier::Review);
+        assert_eq!(projected.suggested_action, CleanupActionKind::Reveal);
+        assert!(!projected.trash_allowed && !projected.selected_by_default);
+        let selection = [CleanupFindingSelection {
+            finding_id: finding.id,
+            expected_revision: finding.revision,
+            review_confirmation: None,
+        }];
+        let preview =
+            preview_analysis_cleanup_selections(&db, &finding.run_id, &selection, None).unwrap();
+        assert_eq!(preview.previews[0].is_executable, Some(false));
+        assert!(
+            execute_analysis_cleanup_selections(&db, &finding.run_id, &selection, None)
+                .unwrap_err()
+                .contains("no independent cleanup safety evidence")
+        );
+        assert!(db.list_cleanup_trash_batches().unwrap().is_empty());
+        assert_eq!(fs::read(folder.join("notes.txt")).unwrap(), b"1234567890");
+        drop(db);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cleanup_directory_downgraded_to_reveal_keeps_its_subtree_identity() {
+        let root = std::env::current_dir()
+            .unwrap()
+            .join(".tmp-tests")
+            .join(new_job_id("reveal-directory"));
+        let folder = root.join(".cargo/registry/cache");
+        fs::create_dir_all(&folder).unwrap();
+        let leaf = folder.join("notes.txt");
+        fs::write(&leaf, b"1234567890").unwrap();
+        let db = Database::open(root.join("analysis.sqlite3")).unwrap();
+        let mut finding = durable_cleanup_finding(&db, &folder, "safe", true);
+        assert!(crate::analysis::finding_identity_matches(&db, &finding));
+        // Publication changes the action and tier but preserves the snapshot.
+        finding.tier = "review".into();
+        finding.action_kind = "reveal".into();
+        finding.executable = false;
+        assert!(crate::analysis::finding_identity_matches(&db, &finding));
+        let mut candidate = storage_candidate_from_analysis_finding(&finding).unwrap();
+        assert!(authorize_cleanup_candidate(&finding, &mut candidate, None).is_err());
+        fs::write(leaf, b"changed descendant").unwrap();
+        assert!(!crate::analysis::finding_identity_matches(&db, &finding));
+        drop(db);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -6338,6 +6556,124 @@ mod analysis_cleanup_contract_tests {
     }
 
     #[test]
+    fn cleanup_directory_never_inherits_safe_status_over_a_database_or_sidecar() {
+        let root = std::env::current_dir()
+            .unwrap()
+            .join("target/storage-analyzer-tests")
+            .join(new_job_id("database-tree"));
+        let path = root.join(".cargo/registry/cache");
+        fs::create_dir_all(path.join("package")).unwrap();
+        fs::write(path.join("package/ordinary.txt"), b"ordinary").unwrap();
+        for database in [
+            "test.db",
+            "data.SQLITE3",
+            "logs.sqlite-wal",
+            "client.db-shm",
+            "old.mdb-journal",
+        ] {
+            let child = path.join("package").join(database);
+            fs::write(&child, []).unwrap();
+            assert!(cleanup_proof::directory_proof(&path).is_none());
+            assert!(is_cleanup_execution_forbidden(&path, None));
+            let analysis = analyze_storage_roots_for_test(vec![root.clone()], vec![]).unwrap();
+            assert!(
+                !analysis
+                    .candidates
+                    .iter()
+                    .any(|row| row.trash_allowed && child.starts_with(&row.path)),
+                "{database}"
+            );
+            fs::remove_file(child).unwrap();
+        }
+        let analysis = analyze_storage_roots_for_test(vec![root.clone()], vec![]).unwrap();
+        assert!(analysis
+            .candidates
+            .iter()
+            .any(|row| row.trash_allowed && path == Path::new(&row.path)));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn approved_directory_moves_through_the_live_claim_and_durable_admission() {
+        let root = std::env::current_dir()
+            .unwrap()
+            .join("target/storage-analyzer-tests")
+            .join(new_job_id("approved-move"));
+        let path = root.join(".cargo/registry/cache");
+        fs::create_dir_all(path.join("package")).unwrap();
+        fs::write(path.join("package/data.bin"), b"1234567890").unwrap();
+        let db = Database::open(root.join("analysis.sqlite3")).unwrap();
+        let finding = durable_cleanup_finding(&db, &path, "safe", true);
+        let selection = CleanupFindingSelection {
+            finding_id: finding.id,
+            expected_revision: finding.revision,
+            review_confirmation: None,
+        };
+        let result =
+            execute_analysis_cleanup_selections(&db, &finding.run_id, &[selection], None).unwrap();
+        assert_eq!(result.moved, 1, "{result:?}");
+        let row = db.list_cleanup_trash_batches().unwrap()[0].items[0].clone();
+        assert_eq!(row.status, "moved");
+        assert!(row.trash_platform_file_id.is_some());
+        assert_eq!(
+            restore_cleanup_trash_items_for_db(vec![row.id], &db)
+                .unwrap()
+                .restored,
+            1
+        );
+        assert_eq!(
+            fs::read(path.join("package/data.bin")).unwrap(),
+            b"1234567890"
+        );
+        drop(db);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn cleanup_directory_selection_binds_descendants_and_rejects_legacy_snapshots() {
+        let root = std::env::current_dir()
+            .unwrap()
+            .join("target/storage-analyzer-tests")
+            .join(new_job_id("approved-tree"));
+        let path = root.join(".cargo/registry/cache");
+        fs::create_dir_all(path.join("package")).unwrap();
+        let leaf = path.join("package/data.bin");
+        fs::write(&leaf, b"1234567890").unwrap();
+        let db = Database::open(root.join("analysis.sqlite3")).unwrap();
+        let finding = durable_cleanup_finding(&db, &path, "safe", true);
+        assert!(crate::analysis::finding_identity_matches(&db, &finding));
+        let mut legacy = finding.clone();
+        legacy
+            .identity_snapshot
+            .as_object_mut()
+            .unwrap()
+            .remove("subtree");
+        assert!(!crate::analysis::finding_identity_matches(&db, &legacy));
+        let selection = CleanupFindingSelection {
+            finding_id: finding.id.clone(),
+            expected_revision: finding.revision,
+            review_confirmation: None,
+        };
+        let (candidates, approved) =
+            resolve_cleanup_selection(&db, &finding.run_id, &[selection], true).unwrap();
+        fs::rename(&leaf, root.join("old.bin")).unwrap();
+        fs::write(&leaf, b"1234567890").unwrap();
+        assert!(!crate::analysis::finding_identity_matches(&db, &finding));
+        {
+            let result =
+                move_cleanup_candidates(vec![finding.id], &candidates, &db, None, Some(&approved))
+                    .unwrap();
+            assert_eq!(result.skipped, 1);
+            assert!(db.list_cleanup_trash_batches().unwrap().is_empty());
+        }
+        assert_eq!(fs::read(leaf).unwrap(), b"1234567890");
+        drop(db);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn cleanup_selection_requires_finding_revision_and_review_decision_cas() {
         let root = std::env::temp_dir().join(format!(
             "zen-canvas-analysis-cleanup-selection-{}",
@@ -6409,6 +6745,44 @@ mod analysis_cleanup_contract_tests {
         .expect("review decision CAS remains independently valid");
         assert_eq!(candidate.tier, CleanupTier::Safe);
         assert_eq!(candidate.suggested_action, CleanupActionKind::MoveToTrash);
+
+        // Re-acknowledging leaves the Finding and the decision text unchanged.
+        // The actual journal insert must still reject the old decision revision.
+        let changed = db
+            .set_analysis_finding_decision(
+                &finding.finding_key,
+                "acknowledged",
+                None,
+                Some("new review"),
+                decision.revision,
+            )
+            .unwrap();
+        assert!(changed.revision > decision.revision);
+        let batch = CleanupTrashBatch {
+            id: new_job_id("stale-review"),
+            created_at: "1".into(),
+            root: None,
+            total_items: 0,
+            total_size: 0,
+            status: "pending".into(),
+            items: vec![],
+        };
+        let error = db
+            .admit_cleanup_trash_batch(&batch, &[current_finding])
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("cleanup_finding_or_decision_changed"),
+            "{error}"
+        );
+        let latest = db.get_analysis_finding(&finding.id).unwrap().unwrap();
+        assert_eq!(latest.revision, finding.revision);
+        assert_eq!(latest.decision_revision, Some(changed.revision));
+        assert!(db.list_cleanup_trash_batches().unwrap().is_empty());
+        db.mark_analysis_finding_stale(&finding.id).unwrap();
+        assert!(db.admit_cleanup_trash_batch(&batch, &[latest]).is_err());
+        assert!(db.list_cleanup_trash_batches().unwrap().is_empty());
 
         drop(db);
         fs::remove_dir_all(root).expect("remove cleanup selection root");

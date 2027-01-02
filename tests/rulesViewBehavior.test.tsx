@@ -574,6 +574,21 @@ describe("automation rule workspace behavior", () => {
     expect(switches()[0].getAttribute("aria-checked")).toBe("true");
   });
 
+  it.each([2, null])("retains the committed prefix in a partial rule result (batch %s)", async (failedBatch) => {
+    vi.spyOn(tauriApi, "executeRulesForScopeV2").mockResolvedValue({
+      ...executionResult({ scanned: 502, updated: 500, skipped: 0, needsConfirmation: 0 }),
+      partial: { committedLibraryRevision: 17, failedBatch, reason: "test-interruption" }
+    });
+    await renderRules({ initialRules: [rule("rule-a", "First rule", true)] });
+    const run = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find((button) => button.textContent?.includes("Recalculate compatibility policies"))!;
+    await act(async () => run.click());
+    const confirm = Array.from(document.querySelectorAll<HTMLButtonElement>("[role=alertdialog] button")).find((button) => button.textContent?.includes("Recalculate compatibility policies"))!;
+    await act(async () => confirm.click());
+    const text = document.querySelector('[role="alert"]')?.textContent;
+    expect(text).toContain("Committed 500 updates at library revision 17");
+    expect(text).toContain(failedBatch == null ? "Final verification failed" : "Batch 2 failed");
+  });
+
   it("passes only durable scope and catalog authority to the manual execution API", async () => {
     const systemRule = { ...rule("system-a", "System rule", true), source: "system" as const };
     const execute = vi.spyOn(tauriApi, "executeRulesForScopeV2").mockResolvedValue(executionResult({ scanned: 1, updated: 1, skipped: 0, needsConfirmation: 0 }));

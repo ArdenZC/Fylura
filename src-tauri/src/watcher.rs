@@ -363,7 +363,8 @@ pub struct WatcherReconciliationStatusEvent {
 
 #[derive(Debug)]
 enum WatcherInput {
-    Notify(notify::Result<Event>),
+    Notify(Event),
+    Wake,
     Stop,
 }
 
@@ -394,7 +395,39 @@ impl Drop for FileWatcherManager {
 
 // Only the native worker owns the strong reference. This is a liveness
 // check for the SQLite root ledger, never a second source of scan history.
-type Registration = std::sync::Weak<HashSet<String>>;
+type Registration = std::sync::Weak<LiveSubscription>;
+type WatcherGap = (&'static str, String);
+
+struct LiveSubscription {
+    roots: HashSet<String>,
+    gaps: Arc<Mutex<UnrecordedGaps>>,
+}
+
+// One instance per worker. Never hold this lock during a database call.
+// A callback can enqueue another loss while an older gap is being persisted.
+#[derive(Default)]
+struct UnrecordedGaps {
+    queued: Option<WatcherGap>,
+    recording: bool,
+    paths: HashSet<String>,
+}
+
+impl UnrecordedGaps {
+    fn take(&mut self) -> Option<WatcherGap> {
+        let gap = self.queued.take()?;
+        self.recording = true;
+        Some(gap)
+    }
+
+    fn recorded(&mut self) {
+        self.recording = false;
+        self.paths.clear();
+    }
+
+    fn covers(&self, path: &str) -> bool {
+        self.queued.is_none() && !self.recording && !self.paths.contains(path)
+    }
+}
 
 #[derive(Clone, Default)]
 pub(crate) struct WatcherCoverage(Arc<Mutex<Option<Registration>>>);
@@ -419,6 +452,14 @@ impl WatcherCoverage {
     }
 
     pub(crate) fn covers(&self, path: &str) -> bool {
+        self.check(path, true)
+    }
+
+    pub(crate) fn registered(&self, path: &str) -> bool {
+        self.check(path, false)
+    }
+
+    fn check(&self, path: &str, require_no_gap: bool) -> bool {
         let Ok(binding) = self.0.lock() else {
             return false;
         };
@@ -426,8 +467,10 @@ impl WatcherCoverage {
         let Some(registration) = binding.as_ref() else {
             return true;
         };
-        registration.upgrade().is_some_and(|roots| {
-            roots.contains(&crate::path_identity::normalize_text_for_compare(path))
+        registration.upgrade().is_some_and(|live| {
+            let path = crate::path_identity::normalize_text_for_compare(path);
+            live.roots.contains(&path)
+                && (!require_no_gap || live.gaps.lock().is_ok_and(|gaps| gaps.covers(&path)))
         })
     }
 }
@@ -948,18 +991,12 @@ fn start_backend_watcher_session<R: Runtime>(
     let (tx, rx) = mpsc::sync_channel::<WatcherInput>(WATCHER_CHANNEL_CAPACITY);
     let stop_tx = tx.clone();
     let stop_requested = Arc::new(AtomicBool::new(false));
-    let overflow_signal = Arc::new(AtomicBool::new(false));
-    let overflow_burst_active = Arc::new(AtomicBool::new(false));
-    let overflow_signal_for_callback = Arc::clone(&overflow_signal);
-    let overflow_burst_for_callback = Arc::clone(&overflow_burst_active);
+    let gaps = Arc::new(Mutex::new(UnrecordedGaps::default()));
+    let callback_gaps = Arc::clone(&gaps);
 
     let mut watcher = recommended_watcher(move |event| {
         trace_native_qa_notify("backend", &event);
-        let queued = tx.try_send(WatcherInput::Notify(event));
-        trace_native_qa_notify_queue("backend", &queued);
-        if let Err(TrySendError::Full(_)) = queued {
-            signal_overflow(&overflow_burst_for_callback, &overflow_signal_for_callback);
-        }
+        enqueue_backend_event(&tx, &callback_gaps, event);
     })?;
 
     let registered =
@@ -967,12 +1004,13 @@ fn start_backend_watcher_session<R: Runtime>(
     if registered.len() != roots.len() {
         emit_file_watcher_error(&app, "watcher_registration_failed".to_string());
     }
-    let live = Arc::new(
-        registered
+    let live = Arc::new(LiveSubscription {
+        roots: registered
             .iter()
             .map(|p| crate::path_identity::normalize_for_compare(p))
-            .collect::<HashSet<_>>(),
-    );
+            .collect(),
+        gaps: Arc::clone(&gaps),
+    });
     // A snapshot already running when this listener was attached may have
     // missed a change. Fence it before publishing the registration. Changes
     // after watch() are already queued, including the overflow signal.
@@ -982,9 +1020,11 @@ fn start_backend_watcher_session<R: Runtime>(
         .into_iter()
         .filter(|root| {
             root.active_run_id.is_some()
-                && live.contains(&crate::path_identity::normalize_text_for_compare(
-                    &root.normalized_path,
-                ))
+                && live
+                    .roots
+                    .contains(&crate::path_identity::normalize_text_for_compare(
+                        &root.normalized_path,
+                    ))
         })
         .map(|root| root.id)
         .collect::<HashSet<_>>();
@@ -1009,16 +1049,7 @@ fn start_backend_watcher_session<R: Runtime>(
             if wait_for_install.recv() != Ok(true) {
                 return;
             }
-            run_backend_watcher_loop(
-                app,
-                rx,
-                loop_stop_requested,
-                db,
-                jobs,
-                dedupe_jobs,
-                overflow_signal,
-                overflow_burst_active,
-            )
+            run_backend_watcher_loop(app, rx, loop_stop_requested, db, jobs, dedupe_jobs, gaps)
         })
         .map_err(WatcherError::Thread)?;
 
@@ -1123,9 +1154,37 @@ fn recv_watcher_input(
     }
 }
 
-fn signal_overflow(burst_active: &AtomicBool, signal: &AtomicBool) {
-    if !burst_active.swap(true, Ordering::AcqRel) {
-        signal.store(true, Ordering::Release);
+fn enqueue_backend_event(
+    tx: &SyncSender<WatcherInput>,
+    gaps: &Mutex<UnrecordedGaps>,
+    event: notify::Result<Event>,
+) {
+    let gap = match event {
+        Ok(event) if event.need_rescan() => (
+            "watcher_native_rescan",
+            "Native watcher reported missed events.".into(),
+        ),
+        Err(error) => ("watcher_notify_error", error.to_string()),
+        Ok(event) => {
+            let queued = tx.try_send(WatcherInput::Notify(event));
+            trace_native_qa_notify_queue("backend", &queued);
+            if !matches!(queued, Err(TrySendError::Full(_))) {
+                return;
+            }
+            (
+                "watcher_overflow",
+                "The bounded watcher queue overflowed. A managed scan is required.".into(),
+            )
+        }
+    };
+    let mut state = gaps
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if state.queued.is_none() {
+        state.queued = Some(gap);
+        // The original queue may already have drained since try_send failed.
+        // A full queue here also guarantees a wake.
+        let _ = tx.try_send(WatcherInput::Wake);
     }
 }
 
@@ -1185,7 +1244,8 @@ fn retry_watcher_while_running<T>(
 /// reliable root replaces individual paths with one full reconciliation.
 #[derive(Default)]
 struct PendingWatcherRecovery {
-    gap: Option<(&'static str, String)>,
+    gap: Option<WatcherGap>,
+    gaps: Arc<Mutex<UnrecordedGaps>>,
     unrecorded: HashSet<String>,
     to_schedule: HashSet<String>,
 }
@@ -1212,6 +1272,8 @@ impl PendingWatcherRecovery {
                 ),
             }
             .map_err(|error| error.to_string())?;
+            // The committed watcher revision now fences any older scan.
+            self.gaps.lock().map_err(|_| "watcher_gap_lock")?.recorded();
             for root_id in &recorded {
                 emit_watcher_reconciliation_status(app, db, root_id, None);
             }
@@ -1243,26 +1305,6 @@ impl PendingWatcherRecovery {
     }
 }
 
-fn collect_backend_event(
-    event: notify::Result<Event>,
-    payloads: &mut Vec<FileWatchEvent>,
-    pending: &mut PendingWatcherRecovery,
-) {
-    match event {
-        // Rescan can be the only signal after a native queue overflow. It can
-        // have no paths, so handle it before path filtering and coalescing.
-        Ok(event) if event.need_rescan() => {
-            pending.gap = Some((
-                "watcher_native_rescan",
-                "Native watcher reported missed events.".into(),
-            ));
-        }
-        Ok(event) => payloads.extend(event_to_payload_with_native_qa_trace("backend", event)),
-        Err(error) => pending.gap = Some(("watcher_notify_error", error.to_string())),
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
 fn run_backend_watcher_loop<R: Runtime>(
     app: AppHandle<R>,
     rx: Receiver<WatcherInput>,
@@ -1270,10 +1312,12 @@ fn run_backend_watcher_loop<R: Runtime>(
     db: Database,
     jobs: ScanJobManager,
     dedupe_jobs: DedupeJobManager,
-    overflow_signal: Arc<AtomicBool>,
-    overflow_burst_active: Arc<AtomicBool>,
+    gaps: Arc<Mutex<UnrecordedGaps>>,
 ) {
-    let mut pending = PendingWatcherRecovery::default();
+    let mut pending = PendingWatcherRecovery {
+        gaps,
+        ..Default::default()
+    };
     let mut retry_at = None;
     let mut failures = 0_u32;
     loop {
@@ -1281,16 +1325,19 @@ fn run_backend_watcher_loop<R: Runtime>(
             break;
         }
 
-        if overflow_signal.swap(false, Ordering::AcqRel) {
-            overflow_burst_active.store(false, Ordering::Release);
-            pending.gap = Some((
-                "watcher_overflow",
-                "The bounded watcher queue overflowed; a managed scan is required.".into(),
-            ));
-            emit_file_watcher_error(
-                &app,
-                "File watcher overflowed its bounded queue. Reconciliation is pending.".into(),
-            );
+        let loss = pending
+            .gaps
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(gap) = loss {
+            if gap.0 == "watcher_overflow" {
+                emit_file_watcher_error(
+                    &app,
+                    "File watcher overflowed its bounded queue. Reconciliation is pending.".into(),
+                );
+            }
+            pending.gap = Some(gap);
         }
 
         if !pending.is_empty() && retry_at.is_none_or(|deadline| Instant::now() >= deadline) {
@@ -1321,11 +1368,13 @@ fn run_backend_watcher_loop<R: Runtime>(
         } else {
             recv_watcher_input(&rx, &stop_requested)
         };
-        let Some(WatcherInput::Notify(event)) = input else {
-            break;
+        let event = match input {
+            Some(WatcherInput::Notify(event)) => event,
+            Some(WatcherInput::Wake) => continue,
+            _ => break,
         };
         let mut payloads = Vec::new();
-        collect_backend_event(event, &mut payloads, &mut pending);
+        payloads.extend(event_to_payload_with_native_qa_trace("backend", event));
         let deadline = Instant::now() + WATCHER_COALESCE_WINDOW;
         while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
             if stop_requested.load(Ordering::Acquire) {
@@ -1333,8 +1382,9 @@ fn run_backend_watcher_loop<R: Runtime>(
             }
             match rx.recv_timeout(remaining) {
                 Ok(WatcherInput::Notify(event)) => {
-                    collect_backend_event(event, &mut payloads, &mut pending)
+                    payloads.extend(event_to_payload_with_native_qa_trace("backend", event))
                 }
+                Ok(WatcherInput::Wake) => break,
                 Ok(WatcherInput::Stop) => return,
                 Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => break,
             }
@@ -1394,6 +1444,11 @@ fn process_backend_payload<R: Runtime>(
         }
         // The event cannot be assigned without the current root list. Prefer
         // durable reconciliation over silently discarding an unknown subset.
+        pending
+            .gaps
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .recording = true;
         pending.gap = Some((
             "watcher_root_read_failed",
             "Watcher root lookup failed before the batch could be recorded.".into(),
@@ -1473,13 +1528,9 @@ fn process_backend_payload<R: Runtime>(
         if stop_requested.load(Ordering::Acquire) {
             return;
         }
-        let batch = match begin_watcher_batch(app, db, &root_id, stop_requested) {
-            Ok(Some(batch)) => batch,
-            Ok(None) => continue,
-            Err(()) => {
-                pending.unrecorded.insert(root_id);
-                continue;
-            }
+        let Some(batch) = begin_watcher_batch(app, db, &root_id, &configs, pending, stop_requested)
+        else {
+            continue;
         };
         let message = format!(
             "Watcher path batch is ambiguous across managed roots: {}",
@@ -1498,13 +1549,9 @@ fn process_backend_payload<R: Runtime>(
         if oversized {
             paths.truncate(WATCHER_BATCH_LIMIT);
         }
-        let batch = match begin_watcher_batch(app, db, &root_id, stop_requested) {
-            Ok(Some(batch)) => batch,
-            Ok(None) => continue,
-            Err(()) => {
-                pending.unrecorded.insert(root_id);
-                continue;
-            }
+        let Some(batch) = begin_watcher_batch(app, db, &root_id, &configs, pending, stop_requested)
+        else {
+            continue;
         };
         trace_native_qa_durable_root_state(db, &root_id);
         let mut should_reconcile = false;
@@ -1703,12 +1750,14 @@ fn begin_watcher_batch<R: Runtime>(
     app: &AppHandle<R>,
     db: &Database,
     root_id: &str,
+    configs: &[crate::db::scan::WatcherRootConfig],
+    pending: &mut PendingWatcherRecovery,
     stop_requested: &AtomicBool,
-) -> Result<Option<crate::db::scan::WatcherRevisionStart>, ()> {
+) -> Option<crate::db::scan::WatcherRevisionStart> {
     match retry_watcher_while_running(stop_requested, 3, &WATCHER_RETRY_DELAYS, || {
         db.begin_watcher_revision(root_id)
     }) {
-        Err(_) if stop_requested.load(Ordering::Acquire) => Ok(None),
+        Err(_) if stop_requested.load(Ordering::Acquire) => None,
         Ok(Some(batch)) => {
             native_qa_watcher_trace("begin_watcher_revision", || {
                 format!(
@@ -1716,20 +1765,30 @@ fn begin_watcher_batch<R: Runtime>(
                     batch.watcher_revision
                 )
             });
-            Ok(Some(batch))
+            Some(batch)
         }
         Ok(None) => {
             native_qa_watcher_trace("begin_watcher_revision", || {
                 format!("root_id={root_id} result=none")
             });
-            Ok(None)
+            None
         }
         Err(error) => {
             native_qa_watcher_trace("begin_watcher_revision", || {
                 format!("root_id={root_id} result=error")
             });
+            let mut gaps = pending
+                .gaps
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(root) = configs.iter().find(|root| root.id == root_id) {
+                gaps.paths
+                    .insert(crate::path_identity::normalize_text_for_compare(&root.path));
+            }
+            drop(gaps);
+            pending.unrecorded.insert(root_id.to_owned());
             emit_file_watcher_error(app, error.to_string());
-            Err(())
+            None
         }
     }
 }
@@ -1764,32 +1823,41 @@ pub(crate) fn emit_watcher_reconciliation_status<R: Runtime>(
     let Ok(root) = db.get_scan_root_health(Some(root_id), None) else {
         return;
     };
-    let payload = WatcherReconciliationStatusEvent {
-        scan_root_id: root.id,
-        path: root.normalized_path,
-        root_revision: root.revision,
-        watcher_revision: root.watcher_revision,
-        watcher_applied_revision: root.watcher_applied_revision,
-        pending: root.watcher_revision > root.watcher_applied_revision
-            || root.needs_reconciliation
-            || root.watcher_rule_recovery_required,
-        needs_reconciliation: root.needs_reconciliation || root.watcher_rule_recovery_required,
-        watcher_rule_recovery_required: root.watcher_rule_recovery_required,
-        health_status: if root.watcher_rule_recovery_required {
-            "reconciliation_required".to_string()
-        } else {
-            root.health_status
-        },
-        active_run_id: root.active_run_id,
-        last_event_at: root.watcher_last_event_at,
-        last_applied_at: root.watcher_last_applied_at,
-        last_error_code: root.watcher_last_error_code.or(root.last_error_code),
-        last_error_message: root.watcher_last_error_message.or(root.last_error_message),
-        pending_batch: (root.watcher_revision - root.watcher_applied_revision).max(0),
-        timestamp: current_timestamp_ms() as i64,
-    };
+    let payload = WatcherReconciliationStatusEvent::from(root);
     if let Err(error) = app.emit(WATCHER_RECONCILIATION_STATUS_EVENT_NAME, payload) {
         eprintln!("Failed to emit watcher reconciliation status: {error}");
+    }
+}
+
+impl From<crate::db::scan::ScanRootDto> for WatcherReconciliationStatusEvent {
+    fn from(root: crate::db::scan::ScanRootDto) -> Self {
+        // Keep the root's more specific health visible while a separate
+        // rule retry is pending. Events and a fresh hydration must agree.
+        let health_status = match root.health_status.as_str() {
+            "permission_required" | "missing" => root.health_status,
+            _ if root.watcher_rule_recovery_required => "reconciliation_required".into(),
+            _ => root.health_status,
+        };
+        Self {
+            scan_root_id: root.id,
+            path: root.normalized_path,
+            root_revision: root.revision,
+            watcher_revision: root.watcher_revision,
+            watcher_applied_revision: root.watcher_applied_revision,
+            pending: root.watcher_revision > root.watcher_applied_revision
+                || root.needs_reconciliation
+                || root.watcher_rule_recovery_required,
+            needs_reconciliation: root.needs_reconciliation || root.watcher_rule_recovery_required,
+            watcher_rule_recovery_required: root.watcher_rule_recovery_required,
+            health_status,
+            active_run_id: root.active_run_id,
+            last_event_at: root.watcher_last_event_at,
+            last_applied_at: root.watcher_last_applied_at,
+            last_error_code: root.watcher_last_error_code.or(root.last_error_code),
+            last_error_message: root.watcher_last_error_message.or(root.last_error_message),
+            pending_batch: (root.watcher_revision - root.watcher_applied_revision).max(0),
+            timestamp: current_timestamp_ms() as i64,
+        }
     }
 }
 
@@ -2277,15 +2345,19 @@ mod tests {
 
     #[test]
     fn pathless_native_rescan_survives_event_filtering() {
-        let mut pending = PendingWatcherRecovery::default();
-        let mut payloads = Vec::new();
-        collect_backend_event(
+        let (tx, rx) = mpsc::sync_channel(1);
+        let gaps = Mutex::new(UnrecordedGaps::default());
+        enqueue_backend_event(
+            &tx,
+            &gaps,
             Ok(Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan)),
-            &mut payloads,
-            &mut pending,
         );
-        assert!(payloads.is_empty());
-        assert!(matches!(pending.gap, Some(("watcher_native_rescan", _))));
+        assert!(!gaps.lock().unwrap().covers("root"));
+        assert!(matches!(rx.try_recv(), Ok(WatcherInput::Wake)));
+        assert!(matches!(
+            gaps.lock().unwrap().take(),
+            Some(("watcher_native_rescan", _))
+        ));
     }
 
     #[test]
@@ -2819,19 +2891,65 @@ mod tests {
 
     #[test]
     fn overflow_signal_is_once_per_burst() {
-        let burst_active = AtomicBool::new(false);
-        let signal = AtomicBool::new(false);
+        let (tx, rx) = mpsc::sync_channel(1);
+        let gaps = Mutex::new(UnrecordedGaps::default());
+        let send = || enqueue_backend_event(&tx, &gaps, Ok(Event::default()));
+        send();
+        send();
+        send();
+        assert!(!gaps.lock().unwrap().covers("root"));
+        assert!(matches!(rx.try_recv(), Ok(WatcherInput::Notify(_))));
+        assert!(matches!(
+            gaps.lock().unwrap().take(),
+            Some(("watcher_overflow", _))
+        ));
+        assert!(gaps.lock().unwrap().take().is_none());
+        assert!(!gaps.lock().unwrap().covers("root"));
+        send();
+        send();
+        gaps.lock().unwrap().recorded();
+        assert!(
+            !gaps.lock().unwrap().covers("root"),
+            "newer overflow remains pending"
+        );
+        let mut state = gaps.lock().unwrap();
+        assert!(matches!(state.take(), Some(("watcher_overflow", _))));
+        state.recorded();
+        assert!(state.covers("root"));
+    }
 
-        signal_overflow(&burst_active, &signal);
-        signal_overflow(&burst_active, &signal);
-        assert!(signal.swap(false, Ordering::AcqRel));
-        assert!(!signal.load(Ordering::Acquire));
-
-        signal_overflow(&burst_active, &signal);
-        assert!(!signal.load(Ordering::Acquire));
-        burst_active.store(false, Ordering::Release);
-        signal_overflow(&burst_active, &signal);
-        assert!(signal.load(Ordering::Acquire));
+    #[test]
+    fn old_worker_cannot_acknowledge_the_next_registration_gap() {
+        let coverage = WatcherCoverage::default();
+        let root = crate::path_identity::normalize_text_for_compare("managed");
+        let worker = || {
+            Arc::new(LiveSubscription {
+                roots: HashSet::from([root.clone()]),
+                gaps: Default::default(),
+            })
+        };
+        let old = worker();
+        let current = worker();
+        coverage.bind(Arc::downgrade(&old)).unwrap();
+        old.gaps.lock().unwrap().recording = true;
+        assert!(!coverage.covers(&root));
+        coverage.bind(Arc::downgrade(&current)).unwrap();
+        let (tx, _rx) = mpsc::sync_channel(1);
+        enqueue_backend_event(
+            &tx,
+            &current.gaps,
+            Err(notify::Error::generic("native failure")),
+        );
+        old.gaps.lock().unwrap().recorded();
+        assert!(coverage.registered(&root));
+        assert!(!coverage.covers(&root));
+        let mut state = current.gaps.lock().unwrap();
+        assert!(state.take().is_some());
+        state.recorded();
+        drop(state);
+        assert!(coverage.covers(&root));
+        drop(current);
+        assert!(!coverage.covers(&root));
     }
 
     #[test]
@@ -2868,12 +2986,12 @@ mod tests {
             paths: vec![PathBuf::from("/Users/zen/Documents/created.pdf")],
             attrs: EventAttributes::new(),
         };
-        tx.try_send(WatcherInput::Notify(Ok(event)))
+        tx.try_send(WatcherInput::Notify(event))
             .expect("queue filesystem event");
 
         assert!(matches!(
             recv_watcher_input(&rx, &AtomicBool::new(false)),
-            Some(WatcherInput::Notify(Ok(_)))
+            Some(WatcherInput::Notify(_))
         ));
     }
 
@@ -3225,6 +3343,15 @@ mod tests {
         let (tx, rx) = mpsc::sync_channel(2);
         let handle = app.handle().clone();
         let loop_db = db.clone();
+        let gaps = Arc::new(Mutex::new(UnrecordedGaps::default()));
+        let registration = Arc::new(LiveSubscription {
+            roots: HashSet::from([crate::path_identity::normalize_for_compare(&root_path)]),
+            gaps: gaps.clone(),
+        });
+        db.watcher_coverage
+            .bind(Arc::downgrade(&registration))
+            .unwrap();
+        assert!(db.watcher_coverage.covers(&root_path.to_string_lossy()));
         let worker = thread::spawn(move || {
             run_backend_watcher_loop(
                 handle,
@@ -3233,15 +3360,13 @@ mod tests {
                 loop_db,
                 ScanJobManager::default(),
                 DedupeJobManager::default(),
-                Arc::new(AtomicBool::new(false)),
-                Arc::new(AtomicBool::new(false)),
+                gaps,
             )
         });
-        tx.send(WatcherInput::Notify(Ok(Event::new(EventKind::Create(
-            notify::event::CreateKind::File,
+        tx.send(WatcherInput::Notify(
+            Event::new(EventKind::Create(notify::event::CreateKind::File)).add_path(path.clone()),
         ))
-        .add_path(path.clone()))))
-            .unwrap();
+        .unwrap();
         // The initial admission and its fallback marker must both fail.
         for _ in 0..2 {
             failure_rx.recv_timeout(Duration::from_secs(10)).unwrap();
@@ -3252,11 +3377,19 @@ mod tests {
                 .watcher_revision,
             0
         );
+        assert!(db.watcher_coverage.registered(&root_path.to_string_lossy()));
+        assert!(!db.watcher_coverage.covers(&root_path.to_string_lossy()));
+        assert!(
+            db.get_scan_root_health(Some(&root_id), None)
+                .unwrap()
+                .needs_reconciliation
+        );
         db.conn()
             .unwrap()
             .execute_batch("DROP TRIGGER block_watcher_registration")
             .unwrap();
         let recovered = wait_for_watcher_root_reconciliation(&db, &root_id, 1);
+        assert!(db.watcher_coverage.covers(&root_path.to_string_lossy()));
         tx.send(WatcherInput::Stop).unwrap();
         worker.join().unwrap();
         assert_eq!(recovered.watcher_revision, 1);
@@ -4078,7 +4211,7 @@ mod tests {
     #[test]
     fn watcher_stop_interrupts_retry_backoff_even_with_a_full_event_queue() {
         let (tx, _rx) = mpsc::sync_channel(1);
-        tx.send(WatcherInput::Notify(Ok(Event::default()))).unwrap();
+        tx.send(WatcherInput::Notify(Event::default())).unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = Arc::clone(&stop);
         let (started_tx, started_rx) = mpsc::channel();

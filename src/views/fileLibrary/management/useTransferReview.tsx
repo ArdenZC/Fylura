@@ -3,10 +3,11 @@ import { File, AlertTriangle } from "lucide-react";
 import { fileManagementApi as api, type PersistentBasketEntry, type TransferAction, type TransferPreview, type TransferTicket } from "../../../api/fileManagementApi";
 import type { OperationLog } from "../../../types/domain";
 import { useOperationQueueStore } from "../../../store/useOperationQueueStore";
+import { libraryPathFromJournal } from "../../../store/operationQueue/renameSelectionRefresh";
 import { groupOperationLogs } from "../../history/historyModel";
 import { buttonPrimary, buttonSecondary } from "../../../utils/tw";
 import { observeTransfer } from "./operationTiming";
-import { displayPathWithoutNamespace, localizedStableError, normalizePathLike, readableError } from "../../../utils/viewHelpers";
+import { displayPathWithoutNamespace, localizedStableError, readableError } from "../../../utils/viewHelpers";
 import { ModalPortal } from "../../../components/modal/ModalPortal";
 import { playExitGhost } from "../../../utils/motion";
 import { TRANSFER_BATCH_SIZE, transferDestinationContextKey, transferSourceContextKey, useFileManagementStore, type ManagementSurface, type ManagementTransferIntent } from "./fileManagementStore";
@@ -32,6 +33,13 @@ interface DirectoryBulkTransfer {
   logs: OperationLog[];
 }
 interface BasketBulkTransfer {
+  destinationPaneId?: string;
+  destinationContextKey?: string;
+  destinationDirectory: string;
+  destinationBrowse: TransferIntent["destinationBrowse"] | null;
+  activePane: ReturnType<typeof useFileManagementStore.getState>["activePaneId"];
+  membershipRevision: string;
+  members: string[];
   action: "copy" | "move";
   total: number;
   nextOffset: number;
@@ -72,9 +80,19 @@ export function useTransferReview(ctx: ManagementPane) {
       if (useFileManagementStore.getState().transferActive) throw Error("transfer_busy");
       const total = useFileManagementStore.getState().basketTotal;
       if (!total) return;
-      await validateBasketForBulk(total);
+      const target = currentSurface();
+      const destination = {
+        activePane: useFileManagementStore.getState().activePaneId,
+        destinationDirectory: target?.routingHint ?? currentPath,
+        destinationPaneId: pane?.id,
+        destinationContextKey: transferDestinationContextKey(target) ?? undefined,
+        destinationBrowse: target?.browse ? { sessionId: target.browse.sessionId, pathRef: target.browse.pathRef } : null,
+      };
+      const snapshot = await validateBasketForBulk(total);
+      if (!mounted.current || useFileManagementStore.getState().transferActive || basketBulkTransfer.current) throw Error("transfer_busy");
+      cancelRequested.current = false;
       basketBulkTransfer.current = {
-        action,
+        ...destination, ...snapshot, action,
         total,
         nextOffset: 0,
         processed: 0,
@@ -187,15 +205,37 @@ export function useTransferReview(ctx: ManagementPane) {
       await finishBulk(directoryBulkTransfer, value);
     }
   }
+  function memberKey(entry: PersistentBasketEntry) {
+    return JSON.stringify([entry.id, entry.path, entry.isDirectory, entry.revision, entry.size, entry.modifiedMs]);
+  }
+  function destinationCurrent(bulk: BasketBulkTransfer) {
+    const store = useFileManagementStore.getState();
+    const target = bulk.destinationPaneId ? store.surfaces[bulk.destinationPaneId]?.read() : currentSurface();
+    return mounted.current && basketBulkTransfer.current === bulk && bulk.activePane === store.activePaneId
+      && (transferDestinationContextKey(target) ?? undefined) === bulk.destinationContextKey
+      && (target?.routingHint ?? currentPath) === bulk.destinationDirectory;
+  }
   async function validateBasketForBulk(total: number) {
-    let seen = 0;
+    const members: string[] = [];
+    const ids = new Set<string>();
+    let membershipRevision = "";
     for (let offset = 0; offset < total; offset += 100) {
-      const page = await api.basketPage({ offset, limit: Math.min(100, total - offset) });
-      if (page.total !== total) throw Error("basket_changed");
-      if (page.entries.some((entry) => entry.status !== "available")) throw Error("basket_entry_unavailable");
-      seen += page.entries.length;
+      const limit = Math.min(100, total - offset);
+      const page = await api.basketPage({ offset, limit });
+      if (!offset) membershipRevision = page.membershipRevision ?? "";
+      if (!membershipRevision || page.total !== total || page.entries.length !== limit) throw Error("basket_changed");
+      for (const entry of page.entries) {
+        if (entry.status !== "available") throw Error("basket_entry_unavailable");
+        if (ids.has(entry.id)) throw Error("basket_changed");
+        ids.add(entry.id);
+        members.push(memberKey(entry));
+      }
     }
-    if (seen !== total) throw Error("basket_changed");
+    return { members, membershipRevision };
+  }
+  async function checkBasketRevision(bulk: BasketBulkTransfer) {
+    const snapshot = await api.basketPage({ offset: 0, limit: 1 });
+    if (snapshot.total !== bulk.total || snapshot.membershipRevision !== bulk.membershipRevision || !destinationCurrent(bulk)) throw Error("basket_changed");
   }
   async function startNextBasketBulkBatch() {
     const bulk = basketBulkTransfer.current;
@@ -209,6 +249,7 @@ export function useTransferReview(ctx: ManagementPane) {
         await finishBulk(basketBulkTransfer);
         return;
       }
+      await checkBasketRevision(bulk);
       const offset = bulk.nextOffset;
       const count = Math.min(TRANSFER_BATCH_SIZE, bulk.total - offset);
       const entries: PersistentBasketEntry[] = [];
@@ -217,16 +258,19 @@ export function useTransferReview(ctx: ManagementPane) {
         if (page.total !== bulk.total) throw Error("basket_changed");
         entries.push(...page.entries);
       }
-      if (entries.length !== count) throw Error("basket_changed");
+      if (entries.length !== count || entries.some((entry, i) => memberKey(entry) !== bulk.members[offset + i]) || !destinationCurrent(bulk)) throw Error("basket_changed");
       if (entries.some((entry) => entry.status !== "available")) throw Error("basket_entry_unavailable");
       const tickets = await api.basketCapture({ entryIds: entries.map((entry) => entry.id) });
-      if (tickets.length !== count) {
+      if (tickets.length !== count || !destinationCurrent(bulk) || transferCancelRequested()
+          || tickets.some((ticket, i) => ticket.path !== entries[i]?.path || ticket.isDirectory !== entries[i]?.isDirectory)) {
         await releaseUnused(tickets.map((ticket) => ticket.id));
         throw Error("basket_changed");
       }
       basketTransferEntries.current = entries;
       bulk.nextOffset += count;
       begin(tickets, bulk.action, "basket", {
+        destinationDirectory: bulk.destinationDirectory, destinationPaneId: bulk.destinationPaneId,
+        destinationBrowse: bulk.destinationBrowse, destinationContextKey: bulk.destinationContextKey,
         batchProgress: { offset: bulk.processed, total: bulk.total }
       });
     } catch (value) {
@@ -237,6 +281,7 @@ export function useTransferReview(ctx: ManagementPane) {
     const store = useFileManagementStore.getState();
     const ids = new Set(store.transferTicketIds);
     if (!mounted.current || transferCancelRequested() || !store.transferActive || store.activeTransferId !== intent.id || !intent.tickets.every((ticket) => ids.has(ticket.id))) return false;
+    if (intent.origin === "basket" && basketBulkTransfer.current && !destinationCurrent(basketBulkTransfer.current)) return false;
     if (intent.sourcePaneId) {
       const source = store.surfaces[intent.sourcePaneId]?.read();
       if (!source || transferSourceContextKey(source) !== intent.sourceContextKey) return false;
@@ -283,6 +328,7 @@ export function useTransferReview(ctx: ManagementPane) {
     };
     const executionPreview = { current: null as TransferPreview | null };
     const timing = observeTransfer(intent.action);
+    const owner = Symbol("transfer");
     try {
       const outcome = await orchestrateTransfer({
         tickets: intent.tickets,
@@ -301,12 +347,14 @@ export function useTransferReview(ctx: ManagementPane) {
         beforeExecute: async () => {
           if (pane) await pane.beforeMutation();
           else await previewController.closeForFileOperation();
+          if (isBasketBulk() && basketBulkTransfer.current) await checkBasketRevision(basketBulkTransfer.current);
           useFileManagementStore.setState((current) => ({ activeTransferTask: current.activeTransferTask?.id === intent.id ? { ...current.activeTransferTask, phase: "execute" } : current.activeTransferTask }));
         },
         execute: async (acceptedPlan) => {
           executionPreview.current = acceptedPlan;
           if (acceptedPlan.expandsHardLinks) setNotice(t("fmHardLinkCopies"));
-          useOperationQueueStore.setState({ activeOperationKind: "execute", isOperationCanceling: false, operationProgress: null });
+          if (useOperationQueueStore.getState().activeOperationKind) throw Error("operation_already_running");
+          useOperationQueueStore.setState({ operationOwner: owner, activeOperationKind: "execute", isOperationCanceling: false, operationProgress: null });
           if (transferCancelRequested()) throw Error("transfer_cancelled");
           executionSent.current = true;
           useFileManagementStore.setState(({activeTransferTask: task}) => ({
@@ -374,11 +422,12 @@ export function useTransferReview(ctx: ManagementPane) {
       acceptedPlan.rows.filter((row) => row.skipped).forEach((row) => { statuses[row.ticketId] = t("fmSkipped"); });
       const ticketLogs = rows.map((row) => {
         const ticket = intent.tickets.find((item) => item.id === row.ticketId);
-        const root = ticket ? normalizePathLike(ticket.path) : "";
+        // Preserve exact spelling even on case-sensitive Windows directories.
+        const root = ticket ? libraryPathFromJournal(ticket.path) : "";
         const belongs = (path?: string) => {
           if (!root || !path) return false;
-          const candidate = normalizePathLike(path);
-          return candidate === root || candidate.startsWith(`${root}/`);
+          const candidate = libraryPathFromJournal(path);
+          return candidate === root || (ticket?.isDirectory && candidate.startsWith(root.endsWith("/") ? root : root + "/"));
         };
         const logs = result.logs.filter((log) => belongs(log.source_path) || belongs(log.path_before));
         const allSucceeded = logs.length > 0 && logs.every((log) => log.status === "success");
@@ -538,8 +587,8 @@ export function useTransferReview(ctx: ManagementPane) {
       }
     } finally {
       timing.finish();
-      if (useOperationQueueStore.getState().activeOperationKind === "execute") {
-        useOperationQueueStore.setState({ activeOperationKind: null, isOperationCanceling: false, operationProgress: null });
+      if (useOperationQueueStore.getState().operationOwner === owner) {
+        useOperationQueueStore.setState({ operationOwner: null, activeOperationKind: null, isOperationCanceling: false, operationProgress: null });
       }
       executionSent.current = false;
       const current = useFileManagementStore.getState();

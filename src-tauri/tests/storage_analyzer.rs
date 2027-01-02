@@ -24,6 +24,8 @@ fn schema_18_adds_safe_trash_identity_columns() {
         )
         .expect("inspect Schema42 teardown including FTS shadows and indexes");
     assert_eq!(remaining, 0, "historical fixture retains Schema42 objects");
+    conn.execute_batch(include_str!("support/before_journal_claims.sql"))
+        .expect("remove journal claims and later volume columns from the legacy fixture");
     conn.execute_batch(
         r#"
         ALTER TABLE cleanup_trash_items DROP COLUMN source_modified_ns;
@@ -1028,16 +1030,13 @@ fn move_cleanup_candidates_to_safe_trash_records_and_restores_items() {
     assert_eq!(result.moved, 1);
     assert_eq!(result.failed, 0);
     assert!(!safe_path.exists());
-    let item = db.list_cleanup_trash_batches().expect("trash batches")[0].items[0].clone();
+    let paused_batch = db.list_cleanup_trash_batches().expect("trash batches")[0].clone();
+    let item = paused_batch.items[0].clone();
     assert_eq!(item.original_path, safe.path);
     assert_eq!(item.status, "moved");
     assert_eq!(item.identity_status, "verified");
     assert!(item.trash_quick_hash.is_some());
-    if cfg!(target_os = "macos") {
-        assert!(item.source_platform_volume_id.is_some());
-    } else {
-        assert!(item.source_platform_volume_id.is_none());
-    }
+    assert!(item.source_platform_volume_id.is_some());
     assert!(item.source_platform_file_id.is_some());
     assert!(item.trash_platform_volume_id.is_some());
     assert!(item.trash_platform_file_id.is_some());
@@ -1067,6 +1066,13 @@ fn move_cleanup_candidates_to_safe_trash_records_and_restores_items() {
         db.cleanup_trash_item(&item.id).unwrap().unwrap(),
         restored_item
     );
+    assert!(db.save_cleanup_trash_batch(&paused_batch).is_err());
+    assert_eq!(
+        db.cleanup_trash_item(&item.id).unwrap().unwrap(),
+        restored_item
+    );
+    assert!(safe_path.exists());
+    assert!(!Path::new(&item.trash_path).exists());
     let terminal_preview = preview_cleanup_restore_item_for_test(restored_item);
     assert!(!terminal_preview.can_restore);
     assert_eq!(
@@ -1389,6 +1395,48 @@ fn pending_safe_trash_journal_reconciles_a_completed_move_after_restart() {
     assert_eq!(reconciled, 1);
     assert_eq!(batch.status, "success");
     assert_eq!(batch.items[0].status, "moved");
+}
+
+#[test]
+#[cfg(windows)]
+fn pending_safe_trash_without_a_publication_receipt_cannot_rebind_a_replacement() {
+    let root = test_dir();
+    let db_path = test_db_path();
+    let db = Database::open(&db_path).unwrap();
+    let safe_path = root.join(".cargo/registry/cache");
+    let child = Path::new("package/index.js");
+    write_file(&safe_path.join(child), 128);
+    let safe = classify_candidate_for_test(&safe_path, 128);
+    let result = move_cleanup_candidates_to_safe_trash_for_candidates(
+        vec![safe.id.clone()],
+        &[safe],
+        &db,
+        None,
+    )
+    .unwrap();
+    assert_eq!(result.moved, 1);
+    let mut item = db.list_cleanup_trash_batches().unwrap()[0].items[0].clone();
+    let target = Path::new(&item.trash_path);
+    fs::rename(target, root.join("original")).unwrap();
+    write_file(&target.join(child), 128);
+    item.status = "pending".into();
+    item.operation_phase = "prepared".into();
+    item.identity_status = "pending".into();
+    item.trash_platform_volume_id = None;
+    item.trash_platform_file_id = None;
+    item.trash_full_hash = None;
+    item.trash_quick_hash = None;
+    db.update_cleanup_trash_item_status(&item).unwrap();
+    drop(db);
+    let db = Database::open(&db_path).unwrap();
+    reconcile_pending_cleanup_journal(&db).unwrap();
+    let row = db.cleanup_trash_item(&item.id).unwrap().unwrap();
+    assert_eq!(row.status, "manual_review");
+    assert!(row.trash_platform_file_id.is_none());
+    assert!(target.join(child).exists());
+    assert!(!safe_path.exists());
+    drop(db);
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

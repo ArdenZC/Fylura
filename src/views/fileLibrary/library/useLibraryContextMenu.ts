@@ -46,11 +46,13 @@ export function useLibraryContextMenu({
     if (selectTarget && !source.selectionContainsFileId(file.id)) {
       source.setExplicitSelection([file.id], file.id, source.files.findIndex((item) => item.id === file.id));
     }
-    const row = document.getElementById(`library-row-${file.id}`);
-    const rect = row?.getBoundingClientRect();
     const surface = query(
       '[data-library-source-owner="query-v2"] [data-shared-file-list-source="library"], [data-library-source-owner="query-v2"] [data-shared-file-grid-source="library"]'
     );
+    // IDs are pane-prefixed and differ between list rows and grid cells.
+    const row = surface && Array.from(surface.querySelectorAll<HTMLElement>("[data-library-row], [data-library-grid-row]"))
+      .find((item) => item.dataset.libraryRow === file.id || item.dataset.libraryGridRow === file.id);
+    const rect = row?.getBoundingClientRect();
     const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const activeInLibrary = Boolean(active && surface?.contains(active) && isValidFocusTarget(active));
     const restoreFocusElement = activeInLibrary
@@ -81,7 +83,7 @@ export function useLibraryContextMenu({
     const finish = () => {
       setContextMenu(null);
       setContextClosing(false);
-      if (!shouldRestoreFocus) return;
+      if (!shouldRestoreFocus || reason === "escape") return;
       requestAnimationFrame(() => {
         if (reason === "outside-pointer") {
           const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -95,6 +97,9 @@ export function useLibraryContextMenu({
         restoreFocus(restoreTarget);
       });
     };
+    // Return focus before the menu goes inert, including under reduced motion.
+    // A second focus after the exit could displace a subsequent user action.
+    if (reason === "escape" && shouldRestoreFocus && !contextClosing) restoreFocus(restoreTarget);
     // Committed actions close in the same frame; only dismissals play the
     // 130ms exit so the menu never delays the operation the user chose.
     if (reason === "action" || reason === "dialog-handoff" || prefersReducedMotion()) {
@@ -103,9 +108,6 @@ export function useLibraryContextMenu({
       return;
     }
     if (contextClosing) return;
-    // Escape returns focus before the menu goes inert; outside clicks leave
-    // focus to the pointer target and are reconciled after the exit.
-    if (reason === "escape") restoreFocus(restoreTarget);
     setContextClosing(true);
     closeTimerRef.current = window.setTimeout(() => {
       closeTimerRef.current = null;

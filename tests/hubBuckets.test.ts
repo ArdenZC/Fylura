@@ -14,17 +14,29 @@ describe("Organization plan and operation outcomes", () => {
   });
 
   it("distinguishes complete, partial, failed, canceled, and empty execution results", () => {
-    expect(operationResultState({ success: 2, skipped: 0, failed: 0, restorable: 0 })).toBe("success");
-    expect(operationResultState({ success: 1, skipped: 1, failed: 0, restorable: 0 })).toBe("partial");
-    expect(operationResultState({ success: 0, skipped: 0, failed: 2, restorable: 0 })).toBe("failed");
-    expect(operationResultState({ success: 0, skipped: 2, failed: 0, restorable: 0 })).toBe("canceled");
-    expect(operationResultState({ success: 0, skipped: 0, failed: 0, restorable: 0 })).toBe("no-changes");
-    expect(operationResultState({ success: 0, skipped: 0, failed: 0, restorable: 0 }, true)).toBe("failed");
+    expect(operationResultState({ success: 2, skipped: 0, failed: 0, manualReview: 0, pending: 0, restorable: 0 })).toBe("success");
+    expect(operationResultState({ success: 1, skipped: 1, failed: 0, manualReview: 0, pending: 0, restorable: 0 })).toBe("partial");
+    expect(operationResultState({ success: 0, skipped: 0, failed: 2, manualReview: 0, pending: 0, restorable: 0 })).toBe("failed");
+    expect(operationResultState({ success: 0, skipped: 2, failed: 0, manualReview: 0, pending: 0, restorable: 0 })).toBe("canceled");
+    expect(operationResultState({ success: 0, skipped: 0, failed: 0, manualReview: 0, pending: 0, restorable: 0 })).toBe("no-changes");
+    expect(operationResultState({ success: 0, skipped: 0, failed: 0, manualReview: 0, pending: 0, restorable: 0 }, true)).toBe("failed");
+  });
+
+  it("treats review and pending results as unresolved even when a stale flag still permits undo", () => {
+    const done = operationLog("ok", "success", true);
+    const review = { ...done, id: "review", status: "manual_review" as const };
+    const pending = { ...done, id: "pending", status: "pending" as const };
+    expect(operationResultState(summarizeOperationLogs([review]))).toBe("manual_review");
+    expect(operationResultState(summarizeOperationLogs([pending]))).toBe("pending");
+    expect(operationResultState(summarizeOperationLogs([done]), true)).toBe("partial");
+    const mixed = summarizeOperationLogs([done, review, pending, { ...done, restore_status: "manual_review" }]);
+    expect(mixed).toEqual({ success: 1, failed: 0, skipped: 0, manualReview: 2, pending: 1, restorable: 1 });
+    expect(operationResultState(mixed)).toBe("partial");
   });
 
   it("reports restorable results only from successful reversible logs", () => {
     const logs = [operationLog("restorable", "success", true), operationLog("fixed", "success", false), operationLog("failed", "failed", true)];
-    expect(summarizeOperationLogs(logs)).toEqual({ success: 2, skipped: 0, failed: 1, restorable: 1 });
+    expect(summarizeOperationLogs(logs)).toEqual({ success: 2, skipped: 0, failed: 1, manualReview: 0, pending: 0, restorable: 1 });
   });
 
   it("routes Organize Files directly to the durable plan view and removes engineering controls", () => {

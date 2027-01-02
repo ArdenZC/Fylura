@@ -529,14 +529,19 @@ fn transient_filename_catalog_keeps_existing_managed_link_during_rebuild() {
         .any(|result| result.id == second.entry_id()));
 }
 
-#[test]
-fn fallback_rebuild_preserves_stale_postings_and_batches_only_new_rows() {
-    // The owned fallback path checks absolute paths using the host's Path
+fn owned_write_test_volume() -> GlobalVolume {
+    // Owned writes check absolute paths using the host's Path
     // semantics, even though the operation models a Windows MFT source.
     let mut volume = test_volume();
     if cfg!(unix) {
         volume.mount_path = "/Global".into();
     }
+    volume
+}
+
+#[test]
+fn fallback_rebuild_preserves_stale_postings_and_batches_only_new_rows() {
+    let volume = owned_write_test_volume();
     let root = PathBuf::from(&volume.mount_path);
     let (db, _path) = open_candidate_database_for(&volume);
     let mut reused = fixture_entry(
@@ -1136,6 +1141,25 @@ fn transient_persistence_sqlite_full_restores_connection_and_recovers_on_reopen(
     })
     .expect("inspect and restore all pooled connections after failure");
 
+    // A failed batch leaves service ownership intact until its error is
+    // recorded. Recovery must not clear a live producer's pending work.
+    db.recover_pending_global_fts_bulk_builds_with_cancellation(|| false)
+        .expect("inspect pending builds while the service still owns the source");
+    assert!(db.conn().unwrap().query_row(
+        "SELECT fts_bulk_build FROM global_volumes WHERE id='gv_disk_full' AND operation_owner_id=?1",
+        [&owner.operation_id],
+        |row| row.get::<_, bool>(0),
+    ).unwrap());
+    assert!(db
+        .finish_global_index_operation(
+            &owner,
+            crate::global_index::models::INDEX_STATUS_ERROR,
+            Some("SQLITE_FULL"),
+            None,
+            None,
+            false,
+        )
+        .expect("the service records its failed operation without completing the rebuild"));
     drop(db);
     let reopened = Database::open(&path).expect("reopen and recover after SQLITE_FULL");
     wait_for_fts_recovery(&reopened, "gv_disk_full");
@@ -1158,6 +1182,103 @@ fn transient_persistence_sqlite_full_restores_connection_and_recovers_on_reopen(
         .expect("search incomplete source after recovery");
     assert!(incomplete.results.is_empty());
     assert!(!incomplete.index_status.collection_complete);
+}
+
+#[test]
+fn pending_fts_recovery_skips_live_writer_and_survives_last_independent_open_dropping() {
+    let (db, path) = open_candidate_database_for(&owned_write_test_volume());
+    let source = db.get_global_volume("gv_test").unwrap().unwrap();
+    let root = PathBuf::from(&source.mount_path);
+    let owner = db
+        .claim_global_index_operation(
+            &source,
+            "fts-owner-transfer",
+            crate::global_index::SourceOperationKind::Initial,
+            crate::global_index::SourceOperationRoute::Coordinator,
+        )
+        .unwrap()
+        .unwrap();
+    assert!(
+        db.begin_initial_global_source_fts_bulk_build_owned_timed(&owner)
+            .unwrap()
+            .0
+    );
+    // Prove the host-native fixture still enforces the source boundary.
+    let sibling = root.with_file_name("GlobalOther").join("outside.txt");
+    let outside = test_entry(&sibling.to_string_lossy(), "outside.txt", false);
+    assert!(matches!(
+        db.upsert_global_entries_batch_owned_timed(&[outside], &owner),
+        Err(crate::db::DbError::Validation(reason))
+            if reason == "global_index_entry_outside_authorized_source"
+    ));
+    let entry = test_entry(
+        &root.join("ftsrecovertransfer.txt").to_string_lossy(),
+        "ftsrecovertransfer.txt",
+        false,
+    );
+    db.upsert_global_entries_batch_owned_timed(&[entry], &owner)
+        .unwrap();
+    db.recover_pending_global_fts_bulk_builds_with_cancellation(|| false)
+        .unwrap();
+    let pending: bool = db
+        .conn()
+        .unwrap()
+        .query_row(
+            "SELECT fts_bulk_build FROM global_volumes WHERE id='gv_test'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        pending,
+        "a delayed recovery must leave the active producer's flag alone"
+    );
+    let next = test_entry(
+        &root.join("ftsrecoveryother.txt").to_string_lossy(),
+        "ftsrecoveryother.txt",
+        false,
+    );
+    db.upsert_global_entries_batch_owned_timed(&[next], &owner)
+        .unwrap();
+
+    // Simulate a stopped producer leaving its source owned but no longer live.
+    db.forget_local_global_index_operation(&owner);
+    drop(db);
+    let first =
+        Database::open_with_delayed_fts_recovery_for_test(&path, Duration::from_millis(700))
+            .unwrap();
+    let surviving_clone = first.clone();
+    let second = Database::open(&path).unwrap();
+    drop(first);
+    drop(second);
+    wait_for_fts_recovery(&surviving_clone, "gv_test");
+    let rows: i64 = surviving_clone.conn().unwrap().query_row(
+        "SELECT count(*) FROM global_entries_fts WHERE global_entries_fts MATCH 'ftsrecovertransfer OR ftsrecoveryother'",
+        [], |r| r.get(0),
+    ).unwrap();
+    assert_eq!(rows, 2);
+    let replacement = surviving_clone
+        .claim_global_index_operation(
+            &source,
+            "fts-owner-replacement",
+            crate::global_index::SourceOperationKind::Initial,
+            crate::global_index::SourceOperationRoute::Coordinator,
+        )
+        .unwrap()
+        .unwrap();
+    assert!(surviving_clone
+        .finish_initial_global_source_fts_bulk_build_owned_timed(&owner)
+        .is_err());
+    assert!(surviving_clone
+        .finish_global_index_operation(
+            &replacement,
+            INDEX_STATUS_READY,
+            None,
+            Some(20),
+            None,
+            false
+        )
+        .unwrap());
 }
 
 #[test]

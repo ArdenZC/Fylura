@@ -3,8 +3,6 @@ use crate::global_index::coordinator::{GlobalIndexError, GlobalIndexSink};
 use crate::global_index::models::{
     GlobalEntryInput, GlobalSourceDescriptor, PROVIDER_WINDOWS_MFT_USN,
 };
-#[cfg(test)]
-use std::collections::HashMap;
 mod paths;
 use paths::MftPathResolver;
 use std::path::PathBuf;
@@ -63,6 +61,7 @@ pub(crate) struct MftBaselineStats {
     pub(crate) enumerated_records: u64,
     pub(crate) resolved_entries: u64,
     pub(crate) emitted_entries: u64,
+    pub(crate) pending_path_records: usize,
     pub(crate) checkpoint_usn: i64,
 }
 
@@ -142,6 +141,7 @@ fn enumerate_with_handle(
         enumerated_records: stream.enumerated_records,
         resolved_entries: stream.resolved_entries,
         emitted_entries: stream.emitted_entries,
+        pending_path_records: stream.pending_path_records,
         checkpoint_usn: journal.NextUsn,
     };
     validate_initial_baseline(baseline)?;
@@ -204,101 +204,43 @@ fn report_initial_index_timings(timings: &MftInitialIndexTimings, succeeded: boo
     ));
 }
 
-#[cfg(test)]
-fn resolve_directory_paths(
-    root: &str,
-    directories: &[MftRecord],
-) -> (HashMap<String, String>, HashMap<String, String>) {
-    let mut by_key = HashMap::new();
-    let mut by_reference = HashMap::new();
-    let mut unresolved = directories.iter().collect::<Vec<_>>();
-    for directory in directories {
-        let file_reference_is_root = is_ntfs_root_reference(&directory.file_reference);
-        let parent_reference_is_root = is_ntfs_root_reference(&directory.parent_reference);
-        if file_reference_is_root {
-            by_key.insert(record_key(directory), root.to_string());
-            by_reference
-                .entry(directory.file_reference.clone())
-                .or_insert_with(|| root.to_string());
-        }
-        if parent_reference_is_root {
-            // FSCTL_ENUM_USN_DATA may include child records without yielding a
-            // conventional self-parenting root record. NTFS reserves MFT
-            // record 5 for the volume root, so its parent reference is enough
-            // to seed path resolution without inventing a root record.
-            by_reference
-                .entry(directory.parent_reference.clone())
-                .or_insert_with(|| root.to_string());
-        }
-        if directory.name == "." || directory.parent_reference == directory.file_reference {
-            by_key.insert(record_key(directory), root.to_string());
-            by_reference
-                .entry(directory.file_reference.clone())
-                .or_insert_with(|| root.to_string());
-        }
+fn ntfs_record_number(reference: &str) -> Option<u64> {
+    let bytes = reference.as_bytes();
+    if !matches!(bytes.len(), 16 | 32) || !bytes.iter().all(u8::is_ascii_hexdigit) {
+        return None;
     }
-    loop {
-        let mut progressed = false;
-        unresolved.retain(|directory| {
-            let key = record_key(directory);
-            if by_key.contains_key(&key) {
-                return false;
-            }
-            let Some(parent) = by_reference.get(&directory.parent_reference) else {
-                return true;
-            };
-            let path = join_windows_path(parent, &directory.name);
-            by_key.insert(key, path.clone());
-            by_reference
-                .entry(directory.file_reference.clone())
-                .and_modify(|current| {
-                    if path.len() < current.len() {
-                        *current = path.clone();
-                    }
-                })
-                .or_insert(path);
-            progressed = true;
-            false
-        });
-        if !progressed || unresolved.is_empty() {
-            break;
-        }
-    }
-    (by_key, by_reference)
+    // V2 is printed as a number. V3 is a little-endian FILE_ID_128 with
+    // unused high bytes on NTFS. Never coerce a different 128-bit identity.
+    let value = match bytes.len() {
+        16 => u64::from_str_radix(reference, 16).ok()?,
+        32 if bytes[16..] == *b"0000000000000000" => u64::from_str_radix(reference.get(..16)?, 16)
+            .ok()?
+            .swap_bytes(),
+        _ => return None,
+    };
+    Some(value & NTFS_FILE_RECORD_NUMBER_MASK)
 }
 
 pub(super) fn is_ntfs_root_reference(reference: &str) -> bool {
-    let bytes = reference.as_bytes();
-    if bytes.len() == 16 {
-        return u64::from_str_radix(reference, 16)
-            .ok()
-            .is_some_and(|value| {
-                value & NTFS_FILE_RECORD_NUMBER_MASK == NTFS_ROOT_FILE_RECORD_NUMBER
-            });
-    }
-    if bytes.len() != 32 {
-        return false;
-    }
+    ntfs_record_number(reference) == Some(NTFS_ROOT_FILE_RECORD_NUMBER)
+}
 
-    // USN_RECORD_V3 carries NTFS's 48-bit MFT index in the low bits of its
-    // little-endian 128-bit file ID; the upper 64 bits are unused on NTFS.
-    let mut low_file_id = [0u8; 8];
-    for (index, byte) in low_file_id.iter_mut().enumerate() {
-        let offset = index * 2;
-        let Ok(pair) = std::str::from_utf8(&bytes[offset..offset + 2]) else {
-            return false;
-        };
-        let Ok(parsed) = u8::from_str_radix(pair, 16) else {
-            return false;
-        };
-        *byte = parsed;
+// NTFS reserves MFT record 11 for the root $Extend directory. Its children
+// can be enumerated without the system directory row. This hint is only
+// usable at an NTFS drive root covered by the existing protected-tree rule.
+// Ordinary parent IDs still require the complete file reference, including
+// its sequence number. A name alone must never resolve an orphan.
+pub(super) fn extend_parent(root: &str, ntfs: bool, reference: &str) -> Option<String> {
+    if !ntfs || ntfs_record_number(reference) != Some(11) {
+        return None;
     }
-    for pair in bytes[16..].chunks_exact(2) {
-        if pair != b"00" {
-            return false;
-        }
-    }
-    u64::from_le_bytes(low_file_id) & NTFS_FILE_RECORD_NUMBER_MASK == NTFS_ROOT_FILE_RECORD_NUMBER
+    let path = join_windows_path(root, "$Extend");
+    crate::global_index::coverage::reserved_tree(
+        std::path::Path::new(&path),
+        std::path::Path::new(root),
+        true,
+    )
+    .then_some(path)
 }
 
 fn stream_mft_records(
@@ -311,7 +253,10 @@ fn stream_mft_records(
 ) -> Result<MftEntryStreamStats, GlobalIndexError> {
     let mut cursor = 0u64;
     let mut stats = MftEntryStreamStats::default();
-    let mut paths = MftPathResolver::new(&source.volume.mount_path);
+    let mut paths = MftPathResolver::new(
+        &source.volume.mount_path,
+        source.volume.filesystem_type.eq_ignore_ascii_case("NTFS"),
+    );
     let defer_metadata = sink.defer_initial_mft_metadata(&source.volume.id);
     let batch_size = mft_emit_batch_size();
     let mut batch = Vec::with_capacity(batch_size);
@@ -371,7 +316,13 @@ fn stream_mft_records(
                         .map(|value| value.to_string_lossy().to_lowercase())
                         .unwrap_or_default()
                 };
-                let metadata = if is_directory || defer_metadata {
+                let metadata = if is_directory
+                    || defer_metadata
+                    || crate::global_index::coverage::reserved_tree(
+                        std::path::Path::new(&path),
+                        std::path::Path::new(&source.volume.mount_path),
+                        false,
+                    ) {
                     None
                 } else {
                     let metadata_started = Instant::now();
@@ -445,6 +396,15 @@ fn mft_emit_batch_size_from(value: Option<&str>) -> usize {
 }
 
 fn validate_initial_baseline(stats: MftBaselineStats) -> Result<(), GlobalIndexError> {
+    // Sink consumption includes deliberate coverage/ACL exclusions. A record
+    // still held by the resolver has never reached that decision, so it cannot
+    // be skipped by moving the durable USN checkpoint past this baseline.
+    if stats.pending_path_records != 0 {
+        return Err(mft_integrity_error(format!(
+            "unresolved parent paths at end of MFT baseline: {}",
+            stats.pending_path_records
+        )));
+    }
     if stats.emitted_entries == 0 {
         return Err(GlobalIndexError::RebuildRequired(format!(
             "windows_mft_baseline_empty: enumerated_records={} resolved_entries={} emitted_entries={} checkpoint_usn={}",
@@ -581,35 +541,6 @@ fn join_windows_path(parent: &str, name: &str) -> String {
     } else {
         format!(r"{parent}\{name}")
     }
-}
-
-#[cfg(test)]
-fn record_key(record: &MftRecord) -> String {
-    format!(
-        "{}\0{}\0{}",
-        record.file_reference, record.parent_reference, record.name
-    )
-}
-
-#[cfg(test)]
-fn reconstruct_paths(root: &str, records: &[MftRecord]) -> HashMap<String, String> {
-    let directories = records
-        .iter()
-        .filter(|record| record.attributes & FILE_ATTRIBUTE_DIRECTORY != 0)
-        .cloned()
-        .collect::<Vec<_>>();
-    let (mut paths, parent_paths) = resolve_directory_paths(root, &directories);
-    for record in records {
-        if record.attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
-            continue;
-        }
-        let path = parent_paths
-            .get(&record.parent_reference)
-            .map(|parent| join_windows_path(parent, &record.name))
-            .unwrap_or_else(|| join_windows_path(root, &record.name));
-        paths.insert(record_key(record), path);
-    }
-    paths
 }
 
 pub(crate) fn open_volume(mount_path: &str) -> Result<HANDLE, GlobalIndexError> {
@@ -978,43 +909,40 @@ mod tests {
 
     #[test]
     fn reconstructs_parent_late_and_orphan_records_without_looping() {
-        let records = vec![
-            MftRecord {
-                file_reference: "2".to_string(),
-                parent_reference: "1".to_string(),
-                name: "child.txt".to_string(),
-                timestamp: None,
-                reason: 0,
-                attributes: 0,
-            },
-            MftRecord {
-                file_reference: "1".to_string(),
-                parent_reference: "1".to_string(),
-                name: ".".to_string(),
-                timestamp: None,
-                reason: 0,
-                attributes: FILE_ATTRIBUTE_DIRECTORY,
-            },
-            MftRecord {
-                file_reference: "3".to_string(),
-                parent_reference: "3".to_string(),
-                name: "loop".to_string(),
-                timestamp: None,
-                reason: 0,
-                attributes: FILE_ATTRIBUTE_DIRECTORY,
-            },
-        ];
-        let paths = reconstruct_paths("C:\\", &records);
-        assert_eq!(
-            paths.get("2\u{0}1\u{0}child.txt"),
-            Some(&"C:\\child.txt".to_string())
-        );
-        assert!(paths.contains_key("3\u{0}3\u{0}loop"));
+        let mut resolver = MftPathResolver::new("C:\\", true);
+        let child = MftRecord {
+            file_reference: "2".into(),
+            parent_reference: "1".into(),
+            name: "child.txt".into(),
+            timestamp: None,
+            reason: 0,
+            attributes: 0,
+        };
+        assert!(resolver.push(child.clone()).is_empty());
+        let parent = MftRecord {
+            file_reference: "1".into(),
+            parent_reference: "0001000000000005".into(),
+            name: "parent".into(),
+            attributes: FILE_ATTRIBUTE_DIRECTORY,
+            ..child
+        };
+        let entries = resolver.push(parent.clone());
+        assert_eq!(entries[1].1, "C:\\parent\\child.txt");
+        let cycle = MftRecord {
+            file_reference: "3".into(),
+            parent_reference: "3".into(),
+            name: "loop".into(),
+            ..parent
+        };
+        assert!(matches!(
+            resolver.resolve(cycle, &AtomicBool::new(false), |_, _| panic!()),
+            Err(GlobalIndexError::RebuildRequired(_))
+        ));
     }
 
     #[test]
     fn streaming_path_resolver_emits_late_parent_children_without_root_fallback() {
-        let mut resolver = MftPathResolver::new("C:\\");
+        let mut resolver = MftPathResolver::new("C:\\", true);
         let child = MftRecord {
             file_reference: "20".into(),
             parent_reference: "10".into(),
@@ -1050,50 +978,35 @@ mod tests {
         };
         assert!(resolver.push(orphan).is_empty());
         assert_eq!(resolver.pending_records, 1);
-        // The prior SQLite-backed MFT path omitted records whose parent could
-        // not be resolved. Keep that behavior: an unresolvable name cannot be
-        // proven to belong to this authorized source, but it must not abort the
-        // otherwise valid source scan. `pending_path_records` is retained in
-        // the native timing evidence so unusual volumes remain diagnosable.
+        assert!(matches!(
+            validate_initial_baseline(MftBaselineStats {
+                enumerated_records: 3,
+                resolved_entries: 2,
+                emitted_entries: 2,
+                pending_path_records: resolver.pending_records,
+                checkpoint_usn: 417,
+            }),
+            Err(GlobalIndexError::RebuildRequired(_))
+        ));
     }
 
     #[test]
     fn preserves_multiple_directory_entries_for_a_hard_linked_file() {
-        let records = vec![
-            MftRecord {
-                file_reference: "7".to_string(),
-                parent_reference: "1".to_string(),
-                name: "left.txt".to_string(),
+        let mut resolver = MftPathResolver::new("C:\\", true);
+        for name in ["left.txt", "right.txt"] {
+            let record = MftRecord {
+                file_reference: "7".into(),
+                parent_reference: "0001000000000005".into(),
+                name: name.into(),
                 timestamp: None,
                 reason: 0,
                 attributes: 0,
-            },
-            MftRecord {
-                file_reference: "7".to_string(),
-                parent_reference: "1".to_string(),
-                name: "right.txt".to_string(),
-                timestamp: None,
-                reason: 0,
-                attributes: 0,
-            },
-            MftRecord {
-                file_reference: "1".to_string(),
-                parent_reference: "1".to_string(),
-                name: ".".to_string(),
-                timestamp: None,
-                reason: 0,
-                attributes: FILE_ATTRIBUTE_DIRECTORY,
-            },
-        ];
-        let paths = reconstruct_paths("C:\\", &records);
-        assert_eq!(
-            paths.get("7\u{0}1\u{0}left.txt"),
-            Some(&"C:\\left.txt".to_string())
-        );
-        assert_eq!(
-            paths.get("7\u{0}1\u{0}right.txt"),
-            Some(&"C:\\right.txt".to_string())
-        );
+            };
+            let rows = resolver.push(record);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].0.file_reference, "7");
+            assert_eq!(rows[0].1, format!("C:\\{name}"));
+        }
     }
 
     #[test]
@@ -1117,19 +1030,11 @@ mod tests {
             reason: 0,
             attributes: FILE_ATTRIBUTE_DIRECTORY,
         };
-        let directory_key = record_key(&directory);
-        let directories = [directory];
-
-        let (paths, parents) = resolve_directory_paths("C:\\", &directories);
-
-        assert_eq!(
-            parents.get(root_reference).map(String::as_str),
-            Some("C:\\")
-        );
-        assert_eq!(
-            paths.get(&directory_key).map(String::as_str),
-            Some("C:\\Users")
-        );
+        let mut resolver = MftPathResolver::new("C:\\", true);
+        let rows = resolver.push(directory);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].1, "C:\\Users");
+        assert_eq!(resolver.pending_records, 0);
     }
 
     #[test]
@@ -1146,6 +1051,7 @@ mod tests {
             enumerated_records: 3,
             resolved_entries: 2,
             emitted_entries: 2,
+            pending_path_records: 0,
             checkpoint_usn: 417,
         };
 
@@ -1158,6 +1064,7 @@ mod tests {
             enumerated_records: 12,
             resolved_entries: 0,
             emitted_entries: 0,
+            pending_path_records: 0,
             checkpoint_usn: 8192,
         };
 

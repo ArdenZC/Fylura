@@ -39,6 +39,7 @@ pub(crate) struct ProviderRunClaim {
 
 #[derive(Debug, Clone)]
 pub(crate) struct ProviderItemClaim {
+    pub(crate) settings_revision: String,
     pub(crate) owner: String,
     pub(crate) provider_revision: i64,
     pub(crate) source_size: i64,

@@ -75,7 +75,7 @@ describe("Saved View independent review behavior", () => {
     useFileLibraryResultStore.setState({ files: [], totalCount: 0, isLoading: false, resultState: "empty", error: null });
     useFileLibrarySelectionStore.setState({ selection: null, focusedId: "", anchorIndex: -1 });
     useFileLibraryQueryStore.getState().setActiveViewId(null);
-  useFileLibrarySavedViewStore.setState({ views: [], isLoading: false, error: null });
+    useFileLibrarySavedViewStore.setState({ views: [], isLoading: false, error: null });
     vi.spyOn(tauriApi, "listUserTags").mockResolvedValue([]);
     vi.spyOn(tauriApi, "listLibrarySavedViews").mockResolvedValue([savedView]);
     vi.spyOn(tauriApi, "deleteLibrarySavedView").mockResolvedValue(true);
@@ -105,7 +105,7 @@ describe("Saved View independent review behavior", () => {
     document.body.innerHTML = "";
   });
 
-  it("keeps the active view through debounce and query loading, then clears it on user search", async () => {
+  it("keeps the active view through debounce and query loading, then clears it on filtering", async () => {
     await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(ManagedLibraryFixture) })));
     await flush(10);
     const select = container.querySelector<HTMLSelectElement>('select[aria-label="已保存视图"]');
@@ -137,6 +137,17 @@ describe("Saved View independent review behavior", () => {
     });
     await flush(2);
     expect(useFileLibraryQueryStore.getState().activeViewId).toBeNull();
+  });
+
+  it("clears the active view on user search before the debounced query changes", async () => {
+    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(ManagedLibraryFixture) })));
+    await flush(10);
+    const select = container.querySelector<HTMLSelectElement>('select[aria-label="已保存视图"]');
+    expect(select).toBeTruthy();
+    select!.value = savedView.id;
+    await act(async () => select!.dispatchEvent(new Event("change", { bubbles: true })));
+    expect(useFileLibraryQueryStore.getState().activeViewId).toBe(savedView.id);
+    expect(useFileLibraryQueryStore.getState().spec.text).toBe(savedQuery.text);
 
     const input = container.querySelector<HTMLInputElement>('input[aria-label="在文件库中搜索"]');
     expect(input).toBeTruthy();
@@ -145,7 +156,8 @@ describe("Saved View independent review behavior", () => {
       setInputValue?.call(input, "changed");
       input?.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    await flush(10);
+    expect(input?.value).toBe("changed");
+    expect(useFileLibraryQueryStore.getState().spec.text).toBe(savedQuery.text);
     expect(useFileLibraryQueryStore.getState().activeViewId).toBeNull();
   });
 

@@ -377,62 +377,38 @@ impl SourceClaim {
     /// symlinks.
     #[cfg(target_os = "macos")]
     pub fn delete_claim_tree(&mut self) -> Result<(), SourceClaimError> {
-        #[cfg(any(test, feature = "native-qa"))]
-        {
-            self.delete_claim_tree_with_test_hook(current_claim_test_hook())
-        }
-        #[cfg(not(any(test, feature = "native-qa")))]
-        {
-            self.delete_claim_tree_with_callback(|_, _| {}, |_, _| Ok(()))
-        }
-    }
-
-    #[cfg(all(target_os = "macos", any(test, feature = "native-qa")))]
-    pub(crate) fn delete_claim_tree_with_test_hook(
-        &mut self,
-        hook: Option<Hook>,
-    ) -> Result<(), SourceClaimError> {
-        self.delete_claim_tree_with_callback(
-            |source, claim| {
-                run_claim_test_hook_with_override(
-                    hook,
-                    ClaimTestPoint::AfterClaimVerifiedBeforeDelete,
-                    source,
-                    claim,
-                );
-            },
-            |_, _| Ok(()),
-        )
+        self.delete_claim_tree_with_cancel(None)
     }
 
     #[cfg(target_os = "macos")]
-    fn delete_claim_tree_with_callback<F, G>(
+    pub(crate) fn delete_claim_tree_with_cancel(
         &mut self,
-        before_delete: F,
-        mut on_deleted: G,
-    ) -> Result<(), SourceClaimError>
-    where
-        F: FnOnce(&Path, &Path),
-        G: FnMut(&Path, u64) -> Result<(), SourceClaimError>,
-    {
+        cancel: Option<&AtomicBool>,
+    ) -> Result<(), SourceClaimError> {
         if self.deleted {
             return Ok(());
         }
         self.ensure_current_namespace_entry_matches_claimed_handle()?;
-        before_delete(self.original_path(), self.current_path());
-        self.ensure_current_namespace_entry_matches_claimed_handle()?;
-        self.current_parent
-            .ensure_unchanged()
-            .map_err(map_directory_error)?;
-        let display_root = self.original_path().to_path_buf();
-        remove_namespace_tree(
-            self.current_parent.raw_fd(),
+        #[cfg(any(test, feature = "native-qa"))]
+        run_claim_test_hook_with_override(
+            current_claim_test_hook(),
+            ClaimTestPoint::AfterClaimVerifiedBeforeDelete,
+            self.original_path(),
+            self.current_path(),
+        );
+        let snapshot = bound_tree::Snapshot::capture(
+            &self.current_parent,
             &self.current_name,
             self.physical_identity,
-            &display_root,
-            true,
-            &mut on_deleted,
+            cancel,
+            |_, _, _, _| Ok(true),
         )?;
+        let session = bound_tree::Session::for_claim(
+            &self.original_parent,
+            &self.current_parent,
+            &self.current_name,
+        )?;
+        snapshot.remove(&self.current_parent, &session, cancel, &mut || {})?;
         self.deleted = true;
         Ok(())
     }
@@ -1386,150 +1362,7 @@ fn delete_claim_handle(
 }
 
 #[cfg(target_os = "macos")]
-fn remove_namespace_tree(
-    parent_fd: std::os::fd::RawFd,
-    name: &OsStr,
-    expected: crate::platform::macos::identity::MacPhysicalIdentity,
-    display_path: &Path,
-    is_root: bool,
-    on_deleted: &mut impl FnMut(&Path, u64) -> Result<(), SourceClaimError>,
-) -> Result<(), SourceClaimError> {
-    use std::os::unix::{
-        ffi::OsStrExt,
-        io::{AsRawFd, FromRawFd},
-    };
-
-    let actual = crate::platform::macos::identity::MacPhysicalIdentity::from_at(parent_fd, name)
-        .map_err(|error| {
-            if error.kind() == io::ErrorKind::NotFound {
-                SourceClaimError::MacClaimPathMissing
-            } else {
-                SourceClaimError::MacClaimPathUnreadable
-            }
-        })?;
-    let matches = if actual.file_type == libc::S_IFDIR as u32 {
-        expected.matches(actual)
-    } else {
-        expected.matches_strict(actual)
-    };
-    if !matches {
-        return Err(SourceClaimError::MacClaimNamespaceRebound);
-    }
-
-    if actual.file_type == libc::S_IFDIR as u32 {
-        let name_c = std::ffi::CString::new(name.as_bytes())
-            .map_err(|_| SourceClaimError::ClaimFailed("embedded NUL in claim name".to_string()))?;
-        let fd = unsafe {
-            libc::openat(
-                parent_fd,
-                name_c.as_ptr(),
-                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            )
-        };
-        if fd < 0 {
-            return Err(SourceClaimError::Io(io::Error::last_os_error()));
-        }
-        let directory = unsafe { std::fs::File::from_raw_fd(fd) };
-        let child_names = directory_entry_names(directory.as_raw_fd())?;
-        for child in child_names {
-            remove_namespace_tree(
-                directory.as_raw_fd(),
-                &child,
-                child_identity(directory.as_raw_fd(), &child)?,
-                &display_path.join(&child),
-                false,
-                on_deleted,
-            )?;
-        }
-        drop(directory);
-
-        let current =
-            crate::platform::macos::identity::MacPhysicalIdentity::from_at(parent_fd, name)
-                .map_err(|error| {
-                    if error.kind() == io::ErrorKind::NotFound {
-                        SourceClaimError::MacClaimPathMissing
-                    } else {
-                        SourceClaimError::MacClaimPathUnreadable
-                    }
-                })?;
-        if !expected.matches(current) {
-            return Err(SourceClaimError::MacClaimNamespaceRebound);
-        }
-        if unsafe { libc::unlinkat(parent_fd, name_c.as_ptr(), libc::AT_REMOVEDIR) } != 0 {
-            return Err(SourceClaimError::Io(io::Error::last_os_error()));
-        }
-        if !is_root {
-            on_deleted(display_path, 0)?;
-        }
-    } else {
-        let name_c = std::ffi::CString::new(name.as_bytes())
-            .map_err(|_| SourceClaimError::ClaimFailed("embedded NUL in claim name".to_string()))?;
-        let current =
-            crate::platform::macos::identity::MacPhysicalIdentity::from_at(parent_fd, name)
-                .map_err(|error| {
-                    if error.kind() == io::ErrorKind::NotFound {
-                        SourceClaimError::MacClaimPathMissing
-                    } else {
-                        SourceClaimError::MacClaimPathUnreadable
-                    }
-                })?;
-        if !expected.matches_strict(current) {
-            return Err(SourceClaimError::MacClaimNamespaceRebound);
-        }
-        if unsafe { libc::unlinkat(parent_fd, name_c.as_ptr(), 0) } != 0 {
-            return Err(SourceClaimError::Io(io::Error::last_os_error()));
-        }
-        if !is_root {
-            on_deleted(
-                display_path,
-                if actual.file_type == libc::S_IFREG as u32 {
-                    actual.size
-                } else {
-                    0
-                },
-            )?;
-        }
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "macos")]
-fn child_identity(
-    parent_fd: std::os::fd::RawFd,
-    name: &OsStr,
-) -> Result<crate::platform::macos::identity::MacPhysicalIdentity, SourceClaimError> {
-    crate::platform::macos::identity::MacPhysicalIdentity::from_at(parent_fd, name)
-        .map_err(SourceClaimError::Io)
-}
-
-#[cfg(target_os = "macos")]
-fn directory_entry_names(parent_fd: std::os::fd::RawFd) -> Result<Vec<OsString>, SourceClaimError> {
-    use std::os::unix::ffi::OsStringExt;
-
-    let scan_fd = unsafe { libc::dup(parent_fd) };
-    if scan_fd < 0 {
-        return Err(SourceClaimError::Io(io::Error::last_os_error()));
-    }
-    let directory = unsafe { libc::fdopendir(scan_fd) };
-    if directory.is_null() {
-        unsafe { libc::close(scan_fd) };
-        return Err(SourceClaimError::Io(io::Error::last_os_error()));
-    }
-    let mut names = Vec::new();
-    loop {
-        let entry = unsafe { libc::readdir(directory) };
-        if entry.is_null() {
-            break;
-        }
-        let raw_name = unsafe { std::ffi::CStr::from_ptr((*entry).d_name.as_ptr()) }.to_bytes();
-        if raw_name == b"." || raw_name == b".." {
-            continue;
-        }
-        names.push(OsString::from_vec(raw_name.to_vec()));
-    }
-    unsafe { libc::closedir(directory) };
-    Ok(names)
-}
+pub(crate) mod bound_tree;
 
 #[cfg(target_os = "macos")]
 fn delete_claim_handle(

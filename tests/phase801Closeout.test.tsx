@@ -74,6 +74,17 @@ describe("Phase 8.0.1 closeout models", () => {
     expect(aiSettingsEqual(standard, { ...standard })).toBe(true);
   });
 
+  it.each(["cleanupLocalAiAllowed", "cleanupCloudAiAllowed"] as const)(
+    "detects a grant or revocation of %s without any provider change",
+    (field) => {
+      const denied = settings({ enabled: true });
+      const allowed = { ...denied, [field]: true };
+      expect(aiSettingsEqual(allowed, denied)).toBe(false);
+      expect(aiSettingsEqual(denied, allowed)).toBe(false);
+      expect(aiSettingsEqual(denied, { ...allowed, [field]: false })).toBe(true);
+    }
+  );
+
   it("does not let an older AI load overwrite a newer published runtime state", async () => {
     const controller = createAIProcessingModeController();
     let resolveOld!: (value: AISettings) => void;

@@ -9,6 +9,7 @@ use std::{
     time::Instant,
 };
 
+mod metrics;
 pub(super) mod objects;
 mod visibility;
 mod xref;
@@ -215,6 +216,7 @@ impl<'a> Graph<'a> {
         let mut stack = vec![(tree, None, None, None)];
         let mut pages = Vec::new();
         let mut remaining = PDF_MAX_OBJECTS;
+        let mut width_budget = PDF_MAX_OBJECTS * 8;
         while let Some((id, inherited, inherited_box, inherited_crop)) = stack.pop() {
             pdf_budget_check(visited.len(), bytes.len(), deadline, cancel)?;
             if !visited.insert(id) {
@@ -277,6 +279,9 @@ impl<'a> Graph<'a> {
                                 if matches!(font.field(b"/Subtype"), Some(Value::Atom(b"/Type3"))) {
                                     return Err(AMBIGUOUS);
                                 }
+                                let id = page.metrics.len();
+                                page.metrics.push(self.metrics(font, &mut width_budget)?);
+                                page.metric_ids.insert(*name, id);
                                 if let Some(mapping) = font.field(b"/ToUnicode") {
                                     let index = self.text_stream(mapping.reference()?)?;
                                     page.fonts.insert(*name, index);
@@ -300,12 +305,17 @@ impl<'a> Graph<'a> {
 pub(super) struct Page<'a> {
     bounds: Option<[f64; 4]>,
     pub(super) streams: Vec<usize>,
+    metrics: Vec<metrics::Metrics>,
+    metric_ids: HashMap<&'a [u8], usize>,
     pub(super) fonts: HashMap<&'a [u8], usize>,
 }
 
 #[derive(Default)]
 pub(super) struct TextState {
     active: Option<usize>,
+    metric_id: Option<usize>,
+    font_operand: bool,
+    saved_fonts: Vec<(Option<usize>, Option<usize>)>,
     in_text: bool,
     array: bool,
     visibility: visibility::Visibility,
@@ -314,6 +324,35 @@ pub(super) struct TextState {
 pub(super) type Maps = HashMap<usize, HashMap<Vec<u8>, String>>;
 
 impl TextState {
+    pub(super) fn show(
+        &mut self,
+        page: &Page<'_>,
+        maps: &Maps,
+        bytes: &[u8],
+    ) -> Result<(), PdfStop> {
+        let Some(id) = self.metric_id else {
+            // Older unstyled streams do not select a font.
+            return Ok(());
+        };
+        let metrics = &page.metrics[id];
+        let cmap = self
+            .active
+            .map(|i| maps.get(&i).ok_or(AMBIGUOUS))
+            .transpose()?;
+        let step = if metrics.composite { 2 } else { 1 };
+        if !bytes.len().is_multiple_of(step) || (metrics.composite && cmap.is_none()) {
+            return Err(AMBIGUOUS);
+        }
+        for glyph in bytes.chunks_exact(step) {
+            if cmap.is_some_and(|map| !map.contains_key(glyph)) {
+                return Err(AMBIGUOUS);
+            }
+            let n = super::pdf_big_endian_value(glyph) as usize;
+            self.visibility.glyph(metrics.width(n)?, page.bounds)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn map<'m>(
         &self,
         maps: &'m Maps,
@@ -322,12 +361,14 @@ impl TextState {
         self.active.and_then(|id| maps.get(&id)).unwrap_or(empty)
     }
 
-    pub(super) fn visible(&self, remainder: &[u8]) -> bool {
+    pub(super) fn visible(&self, remainder: &[u8]) -> Result<bool, PdfStop> {
         if !self.in_text {
-            return false;
+            return Ok(false);
         }
+        // /Contents is one program. If the operator is in another stream
+        // we cannot discard its operand and then trust the old cursor.
         let mut rest = remainder;
-        self.array || matches!(token(&mut rest), Some(b"Tj" | b"'" | b"\""))
+        Ok(self.array || matches!(token(&mut rest).ok_or(AMBIGUOUS)?, b"Tj" | b"'" | b"\""))
     }
 
     pub(super) fn finish_page(&self) -> Result<(), PdfStop> {
@@ -341,8 +382,18 @@ impl TextState {
     pub(super) fn advance(&mut self, bytes: &[u8], page: &Page<'_>) -> Result<usize, PdfStop> {
         let mut rest = bytes;
         let op = token(&mut rest).ok_or(AMBIGUOUS)?;
+        if self.array && op != b"]" {
+            self.visibility
+                .shift(visibility::decimal(op).ok_or(AMBIGUOUS)?);
+            return Ok(bytes.len() - rest.len());
+        }
         self.visibility.observe(op, &mut rest, page.bounds)?;
         match op {
+            b"q" => self.saved_fonts.push((self.active, self.metric_id)),
+            b"Q" => (self.active, self.metric_id) = self.saved_fonts.pop().ok_or(AMBIGUOUS)?,
+            b"Tf" if !std::mem::take(&mut self.font_operand) || self.metric_id.is_none() => {
+                return Err(AMBIGUOUS)
+            }
             b"BT" if self.in_text => return Err(AMBIGUOUS),
             b"ET" if !self.in_text || self.array => return Err(AMBIGUOUS),
             b"BT" => {
@@ -358,9 +409,9 @@ impl TextState {
                 // Do not treat marked-content properties as glyphs.
                 let mut ahead = rest;
                 self.array = loop {
-                    match token(&mut ahead) {
-                        Some(b"]") => break token(&mut ahead) == Some(b"TJ"),
-                        Some(b"[") | None => break false,
+                    match token(&mut ahead).ok_or(AMBIGUOUS)? {
+                        b"]" => break token(&mut ahead).ok_or(AMBIGUOUS)? == b"TJ",
+                        b"[" => break false,
                         _ => {}
                     }
                 };
@@ -369,7 +420,9 @@ impl TextState {
             name if name.starts_with(b"/") => {
                 let mut lookahead = rest;
                 if token(&mut lookahead).is_some() && token(&mut lookahead) == Some(b"Tf") {
+                    self.font_operand = true;
                     self.active = page.fonts.get(name).copied();
+                    self.metric_id = page.metric_ids.get(name).copied();
                 }
             }
             _ => {}
@@ -392,6 +445,133 @@ mod tests {
 
     fn stream(data: &str) -> String {
         format!("<< /Length {} >>\nstream\n{data}\nendstream", data.len())
+    }
+
+    // Complete, renderable PDF with a classic xref. Every stream contributes
+    // to the same page and therefore to the same text position.
+    fn rendered_page(font: &str, parts: &[&str]) -> Extraction {
+        let refs = (5..5 + parts.len())
+            .map(|n| format!("{n} 0 R"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut objects = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_owned(),
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /Font << /F1 4 0 R >> >> /Contents [{refs}] >>"),
+            format!("<< /Type /Font /Subtype /Type1 {font} >>"),
+        ];
+        objects.extend(parts.iter().map(|part| stream(part)));
+        let mut bytes = String::from("%PDF-1.4\n");
+        let mut xref = String::from("0000000000 65535 f \n");
+        for (i, obj) in objects.iter().enumerate() {
+            xref.push_str(&format!("{:010} 00000 n \n", bytes.len()));
+            bytes.push_str(&format!("{} 0 obj\n{obj}\nendobj\n", i + 1));
+        }
+        let size = objects.len() + 1;
+        bytes.push_str(&format!(
+            "xref\n0 {size}\n{xref}trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n",
+            bytes.len()
+        ));
+        pdf_text_extraction(bytes.into_bytes(), &default_policy("root", 0)).unwrap()
+    }
+
+    #[test]
+    fn split_operands_cannot_hide_advances_across_contents_streams() {
+        for parts in [
+            ["BT /F1 10 Tf 70 50 Td (12345) ", "Tj (LOST) Tj ET"],
+            ["BT /F1 10 Tf 70 50 Td <3132333435> ", "Tj (LOST) Tj ET"],
+            ["BT /F1 10 Tf 70 50 Td [(12345)] ", "TJ (LOST) Tj ET"],
+            ["BT /F1 10 Tf 70 50 Td [(12) ", "(345)] TJ (LOST) Tj ET"],
+            ["BT /F1 10 Tf 70 50 Td /Unknown ", "10 Tf (LOST) Tj ET"],
+        ] {
+            let result = rendered_page("/BaseFont /Courier", &parts);
+            assert_eq!(result.status, "blocked", "{parts:?}: {}", result.text);
+            assert!(result.text.is_empty());
+        }
+        // Splitting at complete operators is supported, including the cursor.
+        let visible = rendered_page(
+            "/BaseFont /Courier",
+            &["BT /F1 10 Tf 70 50 Td (123) Tj ", "(45) Tj ET"],
+        );
+        assert_eq!(visible.text, "12345");
+    }
+
+    #[test]
+    fn remapped_helvetica_does_not_assume_ascii_widths() {
+        // Code 105 now paints W (944 units) instead of i (222). The eight
+        // glyphs exhaust the page width before LOST can appear.
+        let result = rendered_page(
+            "/BaseFont /Helvetica /Encoding << /BaseEncoding /WinAnsiEncoding /Differences [105 /W] >>",
+            &["BT /F1 10 Tf 25 50 Td (iiiiiiii) Tj (LOST) Tj ET"],
+        );
+        assert_eq!(result.status, "blocked", "{}", result.text);
+        assert!(result.text.is_empty());
+    }
+
+    #[test]
+    fn literal_bytes_match_rendered_glyphs_and_count_once() {
+        for literal in [r"A\102\103", "A\\\r\nBC", "AB\\\nC", "AB\\\rC"] {
+            let result = rendered_page(
+                "/BaseFont /Courier",
+                &[&format!("BT /F1 10 Tf 10 50 Td ({literal}) Tj ET")],
+            );
+            assert_eq!(result.text, "ABC", "{literal:?}");
+        }
+        let delimiters = rendered_page(
+            "/BaseFont /Courier",
+            &[r"BT /F1 10 Tf 10 50 Td (\50A\051\1012) Tj ET"],
+        );
+        assert_eq!(delimiters.text, "(A)A2");
+    }
+
+    #[test]
+    fn complete_pages_keep_visible_tj_but_refuse_clipped_and_invisible_text() {
+        let run = |part: &str| rendered_page("/BaseFont /Courier", &[part]);
+        assert_eq!(
+            run("BT /F1 10 Tf 70 50 Td [(12) -100 (34)] TJ ET").text,
+            "1234"
+        );
+        for part in [
+            "BT /F1 10 Tf 70 50 Td [(12) -2000 (34)] TJ ET",
+            "BT /F1 10 Tf 20 50 Td (keep) Tj 3 Tr (omit) Tj ET",
+            "q 0 0 50 100 re W n BT /F1 10 Tf 20 50 Td (right) Tj (LEFT) Tj ET Q",
+        ] {
+            let result = run(part);
+            assert_eq!(result.status, "blocked", "{part}");
+            assert!(result.text.is_empty());
+        }
+    }
+
+    #[test]
+    fn mixed_type0_low_cids_use_tounicode_before_ascii_shortcuts() {
+        let bytes = include_bytes!("../../../tests/fixtures/content-s07/mixed-low-cid.pdf");
+        let out = pdf_text_extraction(bytes.to_vec(), &default_policy("root", 0)).unwrap();
+        assert_eq!(out.text, "中文ABC");
+    }
+
+    #[test]
+    fn glyph_advances_and_tj_offsets_do_not_publish_hidden_suffixes() {
+        let run = |body: &str| {
+            extract(&[
+            "<< /Type/Catalog /Pages 2 0 R >>",
+            "<< /Type/Pages /Kids [3 0 R] >>",
+            "<< /Type/Page /MediaBox [0 0 100 100] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+            &stream(&format!("BT /F1 10 Tf 70 50 Td {body} ET")),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>",
+        ])
+        };
+        assert_eq!(run("(12345) Tj 0 10 Td (next) Tj").text, "12345next");
+        for body in [
+            "(12345) Tj (hidden) Tj",
+            "[(A) -9000 (B)] TJ",
+            "[(A) 9000 (B)] TJ",
+            "90 Tc (AB) Tj",
+            "0 45 Td (A) Tj",
+        ] {
+            let out = run(body);
+            assert_eq!(out.status, "blocked", "{body}");
+            assert!(out.text.is_empty());
+        }
     }
 
     #[test]
@@ -503,11 +683,11 @@ mod tests {
     fn same_glyph_uses_the_current_font_and_inherited_resources() {
         let result = extract(&[
             "<< /Type/Catalog /Pages 2 0 R >>",
-            "<< /Type/Pages /Kids [3 0 R] /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> >>",
+            "<< /Type/Pages /Kids [3 0 R] /MediaBox [0 0 200 100] /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> >>",
             "<< /Type/Page /Contents 4 0 R >>",
             &stream("BT /F2 12 Tf <01> Tj /F1 12 Tf [<01> 4 <01>] TJ ET"),
-            "<< /Type/Font /ToUnicode 7 0 R >>",
-            "<< /Type/Font /ToUnicode 8 0 R >>",
+            "<< /Type/Font /FirstChar 1 /Widths [520] /ToUnicode 7 0 R >>",
+            "<< /Type/Font /FirstChar 1 /Widths [550] /ToUnicode 8 0 R >>",
             &stream("1 beginbfchar\n<01> <0041>\nendbfchar"),
             &stream("1 beginbfchar\n<01> <0042>\nendbfchar"),
             &stream("1 beginbfchar\n<01> <005A>\nendbfchar"),

@@ -109,8 +109,9 @@ export async function confirmOperationRestore(
     return { status: "rejected", message };
   }
 
+  const owner = Symbol("restore");
   set({
-    activeOperationKind: "restore",
+    operationOwner: owner, activeOperationKind: "restore",
     isOperationCanceling: false,
     restoreError: "",
     restoreTechnicalError: "",
@@ -128,6 +129,7 @@ export async function confirmOperationRestore(
   try {
     if (get().restoreIntent !== intent || get().activeOperationKind !== "restore" || get().isOperationCanceling) return expired;
     const result = await tauriApi.restoreMoves(logs);
+    if (get().operationOwner !== owner) return { status: "executed", value: result.logs };
     const updatedById = new Map(result.logs.map((log) => [log.id, log]));
     const summary = summarizeOperationRestore(result.logs, intent.excludedCount);
     set((state) => ({
@@ -162,11 +164,12 @@ export async function confirmOperationRestore(
     }
     return { status: "executed", value: result.logs };
   } catch (error) {
+    if (get().operationOwner !== owner) return expired;
     const copy = localizedRestoreError(error, t);
     set({ restoreError: copy.message, restoreTechnicalError: copy.technical });
     useAppStore.getState().showError(copy.message);
     return { status: "rejected", message: copy.message };
   } finally {
-    set({ activeOperationKind: null, isOperationCanceling: false, operationProgress: null });
+    if (get().operationOwner === owner) set({ operationOwner: null, activeOperationKind: null, isOperationCanceling: false, operationProgress: null });
   }
 }

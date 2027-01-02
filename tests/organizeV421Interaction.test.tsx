@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChromeProvider, type ChromeContextValue } from "../src/contexts/AppContexts";
 import { makeTranslator } from "../src/i18n";
 import { useOperationQueueStore } from "../src/store/useOperationQueueStore";
-import type { FileRecord, OperationPreview } from "../src/types/domain";
+import type { FileRecord, OperationLog, OperationPreview } from "../src/types/domain";
 import { OrganizeSuggestionsView } from "../src/views/organize/OrganizeSuggestionsView";
 import { ConfirmDialog } from "../src/views/shared/ui";
 import { TimelineView } from "../src/views/timeline/TimelineView";
@@ -159,6 +159,24 @@ afterEach(() => {
 });
 
 describe("organize v4.2.1 component interactions", () => {
+  it.each([false, true])("shows unresolved operations and keeps history available with a successful sibling %s", (mixed) => {
+    setPreviewState([]);
+    const row: OperationLog = {
+      id: "review", batch_id: "mixed", operation_type: "move", source_path: "C:/a", target_path: "C:/b",
+      old_name: "a", new_name: "b", path_before: "C:/a", path_after: "C:/b", name_before: "a", name_after: "b",
+      status: "manual_review", error_message: null, created_at: "1700000000000", can_undo: false, can_restore: false,
+      restored_at: null, restore_status: "not_restored", restore_error: null
+    };
+    useOperationQueueStore.setState({ lastExecutionLogs: mixed ? [row, { ...row, id: "done", status: "success" }] : [row] });
+    render(createElement(TimelineView));
+    const result = container.querySelector('[aria-labelledby="organize-result-title"]')!;
+    expect(result.querySelector("h3")?.textContent).toBe(t(mixed ? "organizeResultPartialTitle" : "historyStatusManualReview"));
+    expect(result.textContent).toContain(t("historyStatusManualReview") + " · 1");
+    expect(result.textContent).not.toContain(t("organizeResultNoChangesTitle"));
+    expect(result.textContent).not.toContain(t("organizeResultSuccessTitle"));
+    expect(result.textContent).toContain(t("organizeViewHistory"));
+  });
+
   it("does not borrow the legacy library scope when no operation preview scope exists", () => {
     setPreviewState([]);
     useOperationQueueStore.setState({ previewScope: null });

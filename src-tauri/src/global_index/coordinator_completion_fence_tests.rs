@@ -5,6 +5,88 @@ struct CompletionFenceProvider {
     sources: Vec<GlobalSourceDescriptor>,
     control: Database,
 }
+
+#[test]
+fn fenced_initial_fts_owner_does_not_block_stale_entry_on_next_source() {
+    let path = TestDatabasePath::new();
+    let db = Database::open(&path.0).unwrap();
+    let mut sink = DatabaseIndexSink::new(db.clone(), None);
+    let root = TestDirectoryPath::new(path.0.with_extension("fts-fence"));
+    for id in ["fts-fenced", "fts-next"] {
+        let mut volume = crate::global_index::tests::test_volume();
+        let mount = root.0.join(id);
+        fs::create_dir(&mount).unwrap();
+        let file = mount.join("entry.txt");
+        fs::write(&file, b"fixture").unwrap();
+        volume.id = id.into();
+        volume.platform = "macos".into();
+        volume.stable_volume_id = format!("macos:{id}");
+        volume.mount_path = mount.to_string_lossy().into_owned();
+        volume.filesystem_type = "apfs".into();
+        volume.scope_authorization_state = SCOPE_AUTHORIZATION_NOT_REQUIRED.into();
+        volume.provider = PROVIDER_MACOS_SPOTLIGHT.into();
+        db.upsert_global_volume(&volume).unwrap();
+        sink.admit_source_operation(
+            &volume,
+            &format!("initial-{id}"),
+            SourceOperationKind::Initial,
+            SourceOperationRoute::Coordinator,
+        )
+        .unwrap();
+        let entry = GlobalEntryInput {
+            volume_id: id.into(),
+            platform_file_id: "mac:1:123".into(),
+            parent_platform_file_id: "mac:1:root".into(),
+            name: "entry.txt".into(),
+            path: file.to_string_lossy().into_owned(),
+            extension: "txt".into(),
+            is_directory: false,
+            size: 7,
+            created_at_fs: Some(1),
+            modified_at_fs: Some(2),
+            file_attributes: 0,
+            is_hidden: false,
+            is_system: false,
+            source_provider: PROVIDER_MACOS_SPOTLIGHT.into(),
+            last_seen_at: 3,
+        };
+        assert_eq!(sink.write_batch(std::slice::from_ref(&entry)).unwrap(), 1);
+        assert!(sink.initial_fts_bulk_sources.contains(id));
+        if id == "fts-fenced" {
+            db.set_global_volume_enabled(id, false).unwrap();
+        } else {
+            fs::remove_file(&file).unwrap();
+            sink.mark_entry_stale(&entry.entry_id()).unwrap();
+            let stale: bool = db
+                .conn()
+                .unwrap()
+                .query_row(
+                    "SELECT is_stale FROM global_entries WHERE id=?1 AND volume_id=?2",
+                    [entry.entry_id(), id.to_string()],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(stale);
+        }
+        finish_coordinator_source_operation(
+            &mut sink,
+            id,
+            INDEX_STATUS_READY,
+            None,
+            Some(unix_now()),
+            None,
+            false,
+        )
+        .unwrap();
+        let actual = db.get_global_volume(id).unwrap().unwrap();
+        assert_eq!(actual.enabled, id == "fts-next");
+        assert_eq!(actual.last_full_index_at.is_some(), id == "fts-next");
+    }
+    assert!(sink.owners.is_empty());
+    assert!(sink.initial_fts_bulk_sources.is_empty());
+    assert!(sink.operation_context.is_empty());
+    assert!(sink.write_timings.is_empty());
+}
 impl GlobalIndexProvider for CompletionFenceProvider {
     fn discover_sources(&self) -> Result<Vec<GlobalSourceDescriptor>, GlobalIndexError> {
         Ok(self.sources.clone())

@@ -142,25 +142,33 @@ impl Drop for DiagnosticPoolSampler {
 
 #[derive(Default)]
 struct GlobalFtsRecoverySlot {
-    active_session: Mutex<Weak<()>>,
+    active_sessions: Mutex<Vec<Weak<()>>>,
     #[cfg(test)]
     attempts: AtomicUsize,
 }
 
 impl GlobalFtsRecoverySlot {
-    fn bind_to_session(&self, session: &Arc<()>) {
-        *self
-            .active_session
+    fn join_live_session(&self, session: &Arc<()>) -> bool {
+        let mut sessions = self
+            .active_sessions
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::downgrade(session);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        sessions.retain(|token| token.strong_count() > 0);
+        if sessions.is_empty() {
+            // The outgoing worker can already have observed cancellation.
+            // A later open needs its own worker and a fresh slot.
+            return false;
+        }
+        sessions.push(Arc::downgrade(session));
+        true
     }
 
     fn session_is_active(&self) -> bool {
-        self.active_session
+        self.active_sessions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .strong_count()
-            > 0
+            .iter()
+            .any(|session| session.strong_count() > 0)
     }
 }
 
@@ -544,15 +552,21 @@ impl Database {
             let mut active = active_recoveries
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(slot) = active.get(&self.path) {
-                // A second Database handle for the same file joins the existing
-                // recovery session. This also lets a reopened app session take
-                // over while an old bounded recovery attempt is winding down.
-                slot.bind_to_session(&self.global_fts_recovery_session);
+            // Clones share one token. Independent opens must each keep the
+            // coalesced worker alive until their last clone has gone away.
+            if active
+                .get(&self.path)
+                .is_some_and(|slot| slot.join_live_session(&self.global_fts_recovery_session))
+            {
                 return;
             }
-            let slot = Arc::new(GlobalFtsRecoverySlot::default());
-            slot.bind_to_session(&self.global_fts_recovery_session);
+            let slot = Arc::new(GlobalFtsRecoverySlot {
+                active_sessions: Mutex::new(vec![Arc::downgrade(
+                    &self.global_fts_recovery_session,
+                )]),
+                #[cfg(test)]
+                attempts: AtomicUsize::new(0),
+            });
             active.insert(self.path.clone(), Arc::clone(&slot));
             slot
         };

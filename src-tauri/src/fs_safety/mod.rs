@@ -45,8 +45,52 @@ pub use source_claim::{
 };
 pub use verified_directory::{DirectoryIdentity, VerifiedDirectory};
 
+/// Emitted only after verification of the bound publication and its parent sync.
+/// The earlier target_committed phase is namespace evidence only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PublishedObjectReceipt {
+    pub identity: ExpectedFileIdentity,
+    pub method: AtomicMoveMethod,
+    pub is_directory: bool,
+}
+
+impl PublishedObjectReceipt {
+    pub(crate) fn emit(
+        observer: &mut Option<&mut PhaseObserver<'_>>,
+        identity: ExpectedFileIdentity,
+        method: AtomicMoveMethod,
+        is_directory: bool,
+    ) -> Result<(), AtomicMoveError> {
+        if let Some(observer) = observer.as_deref_mut() {
+            if [
+                identity.platform_volume_id.as_deref(),
+                identity.platform_file_id.as_deref(),
+            ]
+            .iter()
+            .any(|id| id.is_none_or(|id| id.is_empty() || id == "0"))
+            {
+                return Err(AtomicMoveError::TargetCommittedIdentityMismatch);
+            }
+            observer(FileOperationEvent::Published(Box::new(Self {
+                identity,
+                method,
+                is_directory,
+            })))
+            .map_err(|error| {
+                if error.is_post_commit() {
+                    error
+                } else {
+                    AtomicMoveError::TargetCommittedDurabilityUnknown
+                }
+            })?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) enum FileOperationEvent {
+    Published(Box<PublishedObjectReceipt>),
     /// Both identities are bound before the old target leaves its name.
     /// A copy replacement claims a staged copy, not the original source.
     ReplacementPrepared {

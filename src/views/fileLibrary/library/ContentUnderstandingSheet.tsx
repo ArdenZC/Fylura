@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { tauriApi } from "../../../api/tauriApi";
 import { ModalPortal } from "../../../components/modal/ModalPortal";
 import type {
+  AIProviderMode,
   ContentPreview,
   ContentPreviewRequest,
   ContentRun,
@@ -36,10 +37,25 @@ export type ContentRefreshResult =
 type Confirmation = { description: string; action: () => Promise<void> } | null;
 type ContentRefreshClaim = { ownerEpoch: number; status: "pending" | "applied" };
 
+function canUseProvider(policy: ContentScopePolicy | null, mode: AIProviderMode | null) {
+  return Boolean(policy?.enabled && policy.localAllowed &&
+    (mode === "local" || (mode === "cloud" && policy.cloudAllowed)));
+}
+
+function matchesPreviewDestination(request: ContentPreviewRequest, preview: ContentPreview, mode: AIProviderMode | null) {
+  if (request.mode === "local") return preview.providerDestination == null;
+  const destination = preview.providerDestination;
+  return destination === mode && preview.localAllowed &&
+    (destination === "local" || (destination === "cloud" && preview.cloudAllowed)) &&
+    !preview.supportedFormats.some(family => family === "source" || family === "log");
+}
+
 export function ContentUnderstandingSheet({ open, detail, t, onClose, restoreFocus, onRefreshDetail, onRefreshAuthoritativeContentState }: Props) {
   const [contentBusy, setContentBusy] = useState(false);
   const [contentMessage, setContentMessage] = useState<string | null>(null);
   const [contentPolicy, setContentPolicy] = useState<ContentScopePolicy | null>(null);
+  const [readyProviderMode, setReadyProviderMode] = useState<AIProviderMode | null>(null);
+  const policyBaseline = useRef<ContentScopePolicy | null>(null);
   const [policyDirty, setPolicyDirty] = useState(false);
   const policyDirtyRef = useRef(false);
   const [contentPreview, setContentPreview] = useState<ContentPreview | null>(null);
@@ -59,6 +75,19 @@ export function ContentUnderstandingSheet({ open, detail, t, onClose, restoreFoc
     setPolicyDirty(dirty);
   };
 
+  // Provider readiness must not delay or disable local extraction.
+  useEffect(() => {
+    setReadyProviderMode(null);
+    if (!open || !detail.scanRootId || !detail.contentRevision || detail.isStale || isBrowserMockEnabled()) return;
+    let current = true;
+    void tauriApi.getAIFeatureReadiness().then(({ provider }) => {
+      if (current && provider.state === "ready") setReadyProviderMode(provider.providerMode);
+    }).catch(() => {
+      if (current) setReadyProviderMode(null);
+    });
+    return () => { current = false; };
+  }, [open, detail.id, detail.scanRootId, detail.contentRevision, detail.isStale]);
+
   useEffect(() => {
     const hydrationEpoch = contentHydrationEpoch.current + 1;
     contentHydrationEpoch.current = hydrationEpoch;
@@ -74,7 +103,9 @@ export function ContentUnderstandingSheet({ open, detail, t, onClose, restoreFoc
         if (contentHydrationEpoch.current === hydrationEpoch) contentHydrationEpoch.current += 1;
       };
     }
+    setContentBusy(false);
     setContentPolicy(null);
+    policyBaseline.current = null;
     updatePolicyDirty(false);
     setContentPreview(null);
     setPendingContentRequest(null);
@@ -97,6 +128,7 @@ export function ContentUnderstandingSheet({ open, detail, t, onClose, restoreFoc
       tauriApi.getActiveContentRunForFile(detailId)
     ]).then(async ([policy, runs, activeRun]) => {
       if (!ownsHydration()) return;
+      policyBaseline.current = policy;
       setContentPolicy(policy);
       updatePolicyDirty(false);
       setRecentContentRuns(runs);
@@ -190,47 +222,53 @@ export function ContentUnderstandingSheet({ open, detail, t, onClose, restoreFoc
        ? contentPolicy.enabled ? t("contentPolicyEnabled") : t("contentPolicyDisabled")
        : t("contentPolicyPerRoot");
 
-  async function getContentRequest(mode: ContentPreviewRequest["mode"], providerMode: ContentPreviewRequest["providerMode"]) {
-    if (!contentScope || !detail.scanRootId) return null;
-    const policy = contentPolicy ?? await tauriApi.getContentScopePolicy(detail.scanRootId);
-    if (!contentPolicy) {
-      setContentPolicy(policy);
-      updatePolicyDirty(false);
-    }
-    return {
-      request: {
-        version: 1 as const,
+  const providerAllowed = canUseProvider(contentPolicy, readyProviderMode);
+  const expectedPolicy = pendingContentRequest?.expectedPolicyRevisions[0];
+  const reviewCurrent = !missing && !policyDirty && contentPolicy?.enabled && contentPolicy.localAllowed
+    && expectedPolicy?.rootId === detail.scanRootId && contentPolicy.rootId === detail.scanRootId
+    && expectedPolicy?.policyRevision === contentPolicy.policyRevision
+    && expectedPolicy.rootRevision === contentPolicy.rootRevision
+    && pendingContentRequest?.expectedLibraryRevision === detail.revision
+    && pendingContentRequest.selectionFileIds[0] === detail.id
+    && (pendingContentRequest.mode === "local" || (detail.contentRevision && providerAllowed))
+    && contentPreview && matchesPreviewDestination(pendingContentRequest, contentPreview, readyProviderMode);
+
+  async function previewContentRun(mode: ContentPreviewRequest["mode"], providerMode: ContentPreviewRequest["providerMode"]) {
+    if (!contentScope || !detail.scanRootId || contentPolicy?.rootId !== detail.scanRootId
+      || !contentPolicy.enabled || !contentPolicy.localAllowed || policyDirty || (mode !== "local" && !providerAllowed)) return;
+    const epoch = contentHydrationEpoch.current;
+    setContentBusy(true);
+    setContentMessage(null);
+    try {
+      const request: ContentPreviewRequest = {
+        version: 1,
         requestId: crypto.randomUUID(),
         scope: contentScope,
         selectionFileIds: [detail.id],
         mode,
         expectedLibraryRevision: detail.revision,
-        expectedPolicyRevisions: [{ rootId: detail.scanRootId, rootRevision: policy.rootRevision, policyRevision: policy.policyRevision }],
+        expectedPolicyRevisions: [{ rootId: detail.scanRootId, rootRevision: contentPolicy.rootRevision, policyRevision: contentPolicy.policyRevision }],
         providerMode
-      },
-      policy
-    };
-  }
-
-  async function previewContentRun(mode: ContentPreviewRequest["mode"], providerMode: ContentPreviewRequest["providerMode"]) {
-    setContentBusy(true);
-    setContentMessage(null);
-    try {
-      const prepared = await getContentRequest(mode, providerMode);
-      if (!prepared) return;
-      const preview = await tauriApi.previewContent(prepared.request);
+      };
+      const preview = await tauriApi.previewContent(request);
+      if (epoch !== contentHydrationEpoch.current) return;
+      if (!matchesPreviewDestination(request, preview, readyProviderMode)) {
+        setContentMessage(t("contentProviderChanged"));
+        return;
+      }
       setContentPreview(preview);
-      setPendingContentRequest(prepared.request);
+      setPendingContentRequest(request);
       setContentMessage(t("contentPreviewReady"));
     } catch (error) {
-      setContentMessage(contentError(error, t));
+      if (epoch === contentHydrationEpoch.current) setContentMessage(contentError(error, t));
     } finally {
-      setContentBusy(false);
+      if (epoch === contentHydrationEpoch.current) setContentBusy(false);
     }
   }
 
   async function confirmContentRun() {
-    if (!contentPreview || !pendingContentRequest) return;
+    if (!reviewCurrent || !contentPreview || !pendingContentRequest || contentBusy) return;
+    const epoch = contentHydrationEpoch.current;
     setContentBusy(true);
     setContentMessage(null);
     try {
@@ -239,6 +277,7 @@ export function ContentUnderstandingSheet({ open, detail, t, onClose, restoreFoc
         previewFingerprint: contentPreview.previewFingerprint,
         confirmed: true
       });
+      if (epoch !== contentHydrationEpoch.current) return;
        contentRunRef.current = run;
        setContentRun(run);
       setContentPreview(null);
@@ -249,14 +288,20 @@ export function ContentUnderstandingSheet({ open, detail, t, onClose, restoreFoc
         requested: run.requestedCount
       }));
     } catch (error) {
+      if (epoch !== contentHydrationEpoch.current) return;
+      if (isContentRevisionConflict(error)) {
+        setContentPreview(null);
+        setPendingContentRequest(null);
+      }
       setContentMessage(contentError(error, t));
     } finally {
-      setContentBusy(false);
+      if (epoch === contentHydrationEpoch.current) setContentBusy(false);
     }
   }
 
   async function saveContentPolicy() {
     if (!contentPolicy || !detail.scanRootId) return;
+    const epoch = contentHydrationEpoch.current;
     setContentBusy(true);
     setContentMessage(null);
     try {
@@ -268,12 +313,15 @@ export function ContentUnderstandingSheet({ open, detail, t, onClose, restoreFoc
         confirmed: true,
         policy: contentPolicy
       });
+      if (epoch !== contentHydrationEpoch.current) return;
+      policyBaseline.current = saved;
       setContentPolicy(saved);
       updatePolicyDirty(false);
       const outcome = await refreshAuthoritativeContentState();
       if (outcome.status === "applied") setContentMessage(t("contentPolicySaved"));
       else if (outcome.status === "failed") setContentMessage(t("contentOperationFailed"));
     } catch (error) {
+      if (epoch !== contentHydrationEpoch.current) return;
       if (isContentRevisionConflict(error)) {
         const outcome = await refreshAuthoritativeContentState();
         if (outcome.status === "applied") setContentMessage(t("contentRevisionChanged"));
@@ -369,9 +417,11 @@ export function ContentUnderstandingSheet({ open, detail, t, onClose, restoreFoc
   }
 
   async function refreshAuthoritativeContentState(): Promise<ContentRefreshResult> {
+    const epoch = contentHydrationEpoch.current;
     try {
       if (onRefreshAuthoritativeContentState) {
         const refreshed = await onRefreshAuthoritativeContentState();
+        if (epoch !== contentHydrationEpoch.current) return { status: "superseded" };
         if (refreshed.status === "applied") {
           applyAuthoritativePolicy(refreshed.policy);
         }
@@ -381,6 +431,7 @@ export function ContentUnderstandingSheet({ open, detail, t, onClose, restoreFoc
         const refreshedPolicy = detail.scanRootId
           ? await tauriApi.getContentScopePolicy(detail.scanRootId)
           : null;
+        if (epoch !== contentHydrationEpoch.current) return { status: "superseded" };
         applyAuthoritativePolicy(refreshedPolicy);
         return { status: "applied", detail, policy: refreshedPolicy };
       }
@@ -390,10 +441,12 @@ export function ContentUnderstandingSheet({ open, detail, t, onClose, restoreFoc
   }
 
   function applyAuthoritativePolicy(refreshedPolicy: ContentScopePolicy | null) {
-    if (policyDirtyRef.current) {
-      if (refreshedPolicy) {
-        setContentPolicy((draft) => draft ? mergeContentPolicyDraft(draft, refreshedPolicy) : refreshedPolicy);
-      }
+    const base = policyBaseline.current;
+    if (base && refreshedPolicy && (base.rootId !== refreshedPolicy.rootId
+      || refreshedPolicy.rootRevision < base.rootRevision || refreshedPolicy.policyRevision < base.policyRevision)) return;
+    policyBaseline.current = refreshedPolicy;
+    if (policyDirtyRef.current && base && refreshedPolicy) {
+      setContentPolicy((draft) => draft ? mergeContentPolicyDraft(base, draft, refreshedPolicy) : refreshedPolicy);
       return;
     }
     setContentPolicy(refreshedPolicy);
@@ -427,7 +480,7 @@ export function ContentUnderstandingSheet({ open, detail, t, onClose, restoreFoc
         <section className="grid gap-3 border-b border-[var(--zc-divider)] pb-4" aria-labelledby="content-policy-title">
           <div><h3 id="content-policy-title" className="text-sm font-semibold">{t("contentPolicyTitle")}</h3>{contentPolicy ? <p className={cn(mutedText, "mt-1")}>{contentPolicy.enabled ? t("contentPolicyEnabledDesc") : t("contentPolicyOffDesc")}</p> : null}</div>
           {!detail.scanRootId ? <NoticeBanner tone="info" title={t("contentNoRootTitle")}>{t("contentNoRootDesc")}</NoticeBanner> : contentPolicy ? (
-            <fieldset className={cn(panelSurface, "grid gap-3 p-3")}>
+            <fieldset disabled={contentBusy} className={cn(panelSurface, "grid gap-3 p-3")}>
               <legend className="px-1 text-xs font-semibold text-[var(--zc-text-tertiary)]">{t("contentPolicy")}</legend>
               <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={contentPolicy.enabled} onChange={(event) => { updatePolicyDirty(true); setContentPolicy({ ...contentPolicy, enabled: event.target.checked }); }} />{t("contentEnableAnalysis")}</label>
               <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={contentPolicy.localAllowed} onChange={(event) => { updatePolicyDirty(true); setContentPolicy({ ...contentPolicy, localAllowed: event.target.checked }); }} />{t("contentAllowLocal")}</label>
@@ -469,9 +522,9 @@ export function ContentUnderstandingSheet({ open, detail, t, onClose, restoreFoc
           <div><h3 id="content-run-title" className="text-sm font-semibold">{t("contentPreviewAndRun")}</h3><p className={cn(mutedText, "mt-1")}>{t("contentSourceUnchanged")}</p></div>
           <div className="flex flex-wrap gap-2">
             {!missing && contentScope ? <button type="button" className={buttonSecondary} disabled={contentBusy || policyDirty || !contentPolicy?.enabled || !contentPolicy.localAllowed} onClick={() => void previewContentRun("local", "none").catch(() => undefined)}><FileSearch size={15} />{t("contentPreviewLocal")}</button> : null}
-            {!missing && contentScope && detail.contentRevision ? <button type="button" className={buttonSecondary} disabled={contentBusy || policyDirty || !contentPolicy?.enabled || !contentPolicy.cloudAllowed} onClick={() => void previewContentRun("understand", "existing_interactive_provider").catch(() => undefined)}><Sparkles size={15} />{t("contentProviderUnderstanding")}</button> : null}
+            {!missing && contentScope && detail.contentRevision ? <button type="button" className={buttonSecondary} disabled={contentBusy || policyDirty || !providerAllowed} onClick={() => void previewContentRun("understand", "existing_interactive_provider").catch(() => undefined)}><Sparkles size={15} />{t("contentProviderUnderstanding")}</button> : null}
           </div>
-          {contentPreview && pendingContentRequest ? <ContentReviewDialog detail={detail} preview={contentPreview} request={pendingContentRequest} busy={contentBusy} t={t} onCancel={() => { setContentPreview(null); setPendingContentRequest(null); }} onConfirm={() => void confirmContentRun().catch(() => undefined)} /> : null}
+          {reviewCurrent && contentPreview && pendingContentRequest ? <ContentReviewDialog detail={detail} preview={contentPreview} request={pendingContentRequest} busy={contentBusy} t={t} onCancel={() => { setContentPreview(null); setPendingContentRequest(null); }} onConfirm={() => void confirmContentRun().catch(() => undefined)} /> : null}
           {contentRun ? <div className={cn(panelSurface, "grid gap-3 p-3")} aria-live="polite">
             <MetricStrip
               ariaLabel={t("contentRunProgress")}
@@ -540,14 +593,19 @@ export function ContentUnderstandingSheet({ open, detail, t, onClose, restoreFoc
 function ContentReviewDialog({ detail, preview, request, busy, t, onCancel, onConfirm }: { detail: FileLibraryDetail; preview: ContentPreview; request: ContentPreviewRequest; busy: boolean; t: Translator; onCancel: () => void; onConfirm: () => void }) {
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const scopeLabel = detail.scanRootName ?? t("contentPolicyPerRoot");
+  const localModel = preview.providerDestination === "local";
+  const title = request.mode === "local" ? t("contentLocalExtraction") :
+    localModel ? t("contentLocalAndModel") : t("contentLocalAndProvider");
+  const disclosure = request.mode === "local" ? t("contentLocalDisclosure") :
+    localModel ? t("contentModelDisclosure") : t("contentProviderDisclosure");
   return <ModalPortal initialFocusRef={closeRef} onEscape={onCancel}>
     <div className="fixed inset-0 z-40 grid place-items-center bg-[var(--zc-overlay)] p-5" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onCancel(); }}>
       <section className={cn(overlaySurface, "grid w-full max-w-2xl gap-4 p-5")} role="dialog" aria-modal="true" aria-labelledby="content-review-title">
-        <div className="flex items-start justify-between gap-3"><div><p className="text-xs font-semibold text-[var(--zc-text-tertiary)]">{t("contentReviewTitle")}</p><h2 id="content-review-title" className="mt-1 text-lg font-semibold text-[var(--zc-text-primary)]">{request.mode === "local" ? t("contentLocalExtraction") : t("contentLocalAndProvider")}</h2></div><button ref={closeRef} type="button" className="grid h-9 w-9 place-items-center rounded" onClick={onCancel} aria-label={t("close")}><X size={17} /></button></div>
+        <div className="flex items-start justify-between gap-3"><div><p className="text-xs font-semibold text-[var(--zc-text-tertiary)]">{t("contentReviewTitle")}</p><h2 id="content-review-title" className="mt-1 text-lg font-semibold text-[var(--zc-text-primary)]">{title}</h2></div><button ref={closeRef} type="button" className="grid h-9 w-9 place-items-center rounded" onClick={onCancel} aria-label={t("close")}><X size={17} /></button></div>
          <dl className="grid grid-cols-2 gap-3 text-sm"><ContentField label={t("contentScope")} value={scopeLabel} /><ContentField label={t("contentCandidates")} value={`${preview.exactCount}${preview.deferredCount == null ? "" : ` · ${preview.deferredCount} ${t("contentDeferred")}`}`} /><ContentField label={t("contentSupportedUnsupportedBlocked")} value={`${preview.supportedCount} / ${preview.unsupportedCount} / ${preview.blockedCount}`} /><ContentField label={t("contentBudgetPerFile")} value={replaceCopy(t("contentBudgetFormat"), { bytes: preview.perFileByteBudget.toLocaleString(), chars: preview.perFileCharBudget.toLocaleString() })} /><ContentField label={t("contentBudgetTotal")} value={replaceCopy(t("contentBudgetFormat"), { bytes: preview.totalByteBudget.toLocaleString(), chars: preview.totalCharBudget.toLocaleString() })} /><ContentField label={t("contentFormats")} value={preview.supportedFormats.join(", ") || t("contentNoFormats")} /><ContentField label={t("contentUnsupportedFormats")} value={preview.unsupportedFormats.join(", ") || t("contentNoFormats")} /><ContentField label={t("contentLocalCloudConsent")} value={`${preview.localAllowed ? t("contentAllowed") : t("contentDenied")} / ${preview.cloudAllowed ? t("contentAllowed") : t("contentDenied")}`} /></dl>
          {preview.blockedReasons.length ? <p className="text-xs text-[var(--zc-warning-text)]">{t("contentBlockedReasons")}: {preview.blockedReasons.map((reason) => contentBlockedReasonLabel(reason, t)).join("、")}</p> : null}
         {preview.sample.length ? <div className="grid gap-1"><strong className="text-xs">{t("contentSampleFiles")}</strong><ul className="grid gap-1 text-xs text-[var(--zc-text-secondary)]">{preview.sample.slice(0, 5).map((sample) => <li key={sample.fileId} className="truncate">{sample.name}</li>)}</ul></div> : <p className={mutedText}>{t("contentSampleNone")}</p>}
-         <p className="text-xs leading-5 text-[var(--zc-text-tertiary)]">{t("contentRetentionDisclosure")} {request.mode === "local" ? t("contentLocalDisclosure") : t("contentProviderDisclosure")}</p>
+        <p className="text-xs leading-5 text-[var(--zc-text-tertiary)]">{t("contentRetentionDisclosure")} {disclosure}</p>
         <div className="flex justify-end gap-2"><button type="button" className={buttonSecondary} disabled={busy} onClick={onCancel}>{t("contentCancel")}</button><button type="button" className={buttonPrimary} disabled={busy || preview.exactState === "deferred" || preview.supportedCount === 0} onClick={onConfirm}>{t("contentConfirmStart")}</button></div>
       </section>
     </div>
@@ -599,19 +657,26 @@ function contentError(error: unknown, t: Translator) {
   return t("contentOperationFailed");
 }
 
-function mergeContentPolicyDraft(draft: ContentScopePolicy, authoritative: ContentScopePolicy): ContentScopePolicy {
+function mergeContentPolicyDraft(base: ContentScopePolicy, draft: ContentScopePolicy, authoritative: ContentScopePolicy): ContentScopePolicy {
+  if (base.policyRevision === authoritative.policyRevision && base.rootRevision === authoritative.rootRevision) return draft;
+  // Keep explicit restrictions. An intervening revision requires the user to
+  // select and confirm any expansion again, including newly retained text.
+  const grant = (key: "enabled" | "localAllowed" | "cloudAllowed") =>
+    authoritative[key] && (base[key] === draft[key] || draft[key]);
+  const limit = (key: "maxBytes" | "maxChars") =>
+    base[key] === draft[key] ? authoritative[key] : Math.min(draft[key], authoritative[key]);
+  const stopRetention = base.rawRetentionMode !== draft.rawRetentionMode && draft.rawRetentionMode === "none";
   return {
     ...authoritative,
-    enabled: draft.enabled,
-    extractorFamilies: draft.extractorFamilies,
-    maxBytes: draft.maxBytes,
-    maxChars: draft.maxChars,
-    maxPages: draft.maxPages,
-    maxRows: draft.maxRows,
-    rawRetentionMode: draft.rawRetentionMode,
-    rawRetentionChars: draft.rawRetentionChars,
-    localAllowed: draft.localAllowed,
-    cloudAllowed: draft.cloudAllowed
+    enabled: grant("enabled"),
+    extractorFamilies: authoritative.extractorFamilies.filter((family) =>
+      !base.extractorFamilies.includes(family) || draft.extractorFamilies.includes(family)),
+    maxBytes: limit("maxBytes"),
+    maxChars: limit("maxChars"),
+    rawRetentionMode: stopRetention ? "none" : authoritative.rawRetentionMode,
+    rawRetentionChars: stopRetention ? 0 : Math.min(authoritative.rawRetentionChars, limit("maxChars")),
+    localAllowed: grant("localAllowed"),
+    cloudAllowed: grant("cloudAllowed")
   };
 }
 

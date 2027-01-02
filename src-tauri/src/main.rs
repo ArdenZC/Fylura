@@ -240,9 +240,6 @@ fn main() {
             db.recover_dedupe_runs().map_err(io::Error::other)?;
             db.recover_analysis_runs().map_err(io::Error::other)?;
             db.recover_content_runs().map_err(io::Error::other)?;
-            if let Err(error) = db.prune_content_artifacts() {
-                eprintln!("Content retention prune skipped: {error}");
-            }
             if let Err(error) = db.prune_analysis_artifacts() {
                 eprintln!("Analysis retention prune skipped: {error}");
             }
@@ -257,7 +254,7 @@ fn main() {
             fylura_tauri::storage_analyzer::reconcile_pending_cleanup_journal(&db)
                 .map_err(io::Error::other)?;
             app.manage(db.clone());
-            app.manage(fylura_tauri::content::ContentRunManager::default());
+            app.manage(fylura_tauri::content::ContentRunManager::with_retention(db.clone()));
             #[cfg(feature = "native-qa")]
             let workspace_data_root = std::env::var_os("ZC_NATIVE_QA_PROFILE_ROOT")
                 .map(PathBuf::from)
@@ -389,6 +386,7 @@ fn main() {
                             let dedupe = db.recover_dedupe_runs().map_err(|e| e.to_string());
                             let analysis = db.recover_analysis_runs().map_err(|e| e.to_string());
                             let content = db.recover_content_runs().map_err(|e| e.to_string());
+                            app_handle.state::<fylura_tauri::content::ContentRunManager>().retention_changed();
                             let scans = fylura_tauri::scanner::recover_scan_state(&db)
                                 .map_err(|e| e.to_string());
                             dedupe.and(analysis).and(content).and(scans).map(|_| ())

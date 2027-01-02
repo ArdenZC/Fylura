@@ -17,6 +17,9 @@ pub const SCOPE_AUTHORIZATION_AUTHORIZED: &str = "authorized";
 // These bits reuse the existing durable `file_attributes` column so package,
 // backing and byte-availability metadata can be projected without a schema
 // migration. They are descriptive flags, never mutation authorization.
+// A Spotlight result can name one of multiple links of the same object.
+// Keep dev/inode untouched for revalidation while giving aliases separate rows.
+pub const MACOS_FILE_ATTRIBUTE_HARD_LINK: i64 = 1_i64 << 55;
 pub const MACOS_FILE_ATTRIBUTE_ICLOUD: i64 = 1_i64 << 56;
 pub const MACOS_FILE_ATTRIBUTE_FILE_PROVIDER: i64 = 1_i64 << 57;
 pub const MACOS_FILE_ATTRIBUTE_CONTENT_DOWNLOADING: i64 = 1_i64 << 58;
@@ -467,7 +470,24 @@ impl GlobalEntryInput {
             size,
             created_at_fs,
             modified_at_fs,
-            file_attributes: 0,
+            file_attributes: {
+                #[cfg(target_os = "macos")]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    if metadata
+                        .as_ref()
+                        .is_some_and(|m| m.is_file() && m.nlink() > 1)
+                    {
+                        MACOS_FILE_ATTRIBUTE_HARD_LINK
+                    } else {
+                        0
+                    }
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    0
+                }
+            },
             is_hidden: false,
             is_system: false,
             source_provider: provider,
@@ -476,6 +496,15 @@ impl GlobalEntryInput {
     }
 
     pub fn entry_id(&self) -> String {
+        if self.file_attributes & MACOS_FILE_ATTRIBUTE_HARD_LINK != 0
+            && self.platform_file_id.starts_with("mac:dev:")
+        {
+            let alias = format!(
+                "{}\0{}\0link\0{}",
+                self.volume_id, self.platform_file_id, self.path
+            );
+            return format!("ge_{}", blake3::hash(alias.as_bytes()).to_hex());
+        }
         stable_entry_id(
             &self.volume_id,
             &self.platform_file_id,

@@ -1,7 +1,7 @@
 import { useCallback, useMemo } from "react";
 import { tauriApi } from "../api/tauriApi";
 import { useAppStore } from "../store/useAppStore";
-import { defaultScanRootSettingsEqual, useAppSettings } from "./useAppSettings";
+import { defaultScanRootSettingsEqual, normalizeScanRootPath, useAppSettings } from "./useAppSettings";
 import { localizedStableError, readableError } from "../utils/viewHelpers";
 import type { Translator } from "../types/ui";
 import type { CloseBehavior, FolderNamingLanguage, OrganizeRootMode, RestoreRetentionDays, ScanRootSetting, SearchRootSetting, SearchScopeMode } from "../types/domain";
@@ -82,44 +82,51 @@ export function useRuntimeSettings(t: Translator) {
   );
   const setSearchHotkey = useCallback(
     async (next: string) => {
-      const previous = appSettings.searchHotkey;
-      try {
-        const status = await tauriApi.registerGlobalSearchHotkey(next);
-        useAppStore.getState().setGlobalHotkeyError(status.error ?? "");
-        if (
-          !status.registered
-          || status.effectiveAccelerator !== next
-          || status.error
-        ) {
-          if (status.error) showError(status.error);
-          return false;
-        }
-      } catch (error) {
+      let registrationRevision: number | null = null;
+      const report = (error: unknown) => {
         const message = readableError(error);
         useAppStore.getState().setGlobalHotkeyError(message);
         showError(message);
         return false;
-      }
-
-      const savedSettings = await updateSettings({ searchHotkey: next });
-      if (savedSettings.searchHotkey === next) return true;
-
-      try {
-        const rollbackStatus = await tauriApi.registerGlobalSearchHotkey(previous);
-        useAppStore.getState().setGlobalHotkeyError(rollbackStatus.error ?? "");
-        if (!rollbackStatus.registered) {
-          const message = rollbackStatus.error ?? "Failed to restore the previous global hotkey.";
-          useAppStore.getState().setGlobalHotkeyError(message);
-          showError(message);
+      };
+      const register = async () => {
+        try {
+          const status = await tauriApi.registerGlobalSearchHotkey(next);
+          if (!status.registered || status.effectiveAccelerator !== next || status.error) {
+            return report(status.error ?? t("settingsSaveFailed"));
+          }
+          registrationRevision = status.revision;
+          useAppStore.getState().setGlobalHotkeyError("");
+          return true;
+        } catch (error) {
+          return report(error);
         }
+      };
+      const restore = async (previous: string) => {
+        try {
+          const current = await tauriApi.getGlobalHotkeyStatus();
+          if (!current || current.revision !== registrationRevision || current.effectiveAccelerator !== next) {
+            report(current?.error ?? t("settingsSaveFailed"));
+            return;
+          }
+          const rollbackStatus = await tauriApi.registerGlobalSearchHotkey(previous);
+          if (!rollbackStatus.registered || rollbackStatus.effectiveAccelerator !== previous || rollbackStatus.error) {
+            report(rollbackStatus.error ?? t("settingsSaveFailed"));
+          } else {
+            useAppStore.getState().setGlobalHotkeyError("");
+          }
+        } catch (error) {
+          report(error);
+        }
+      };
+      try {
+        const saved = await updateSettingsWithResult({ searchHotkey: next }, { register, restore });
+        return saved.persisted && saved.settings.searchHotkey === next;
       } catch (error) {
-        const message = `Failed to restore the previous global hotkey: ${readableError(error)}`;
-        useAppStore.getState().setGlobalHotkeyError(message);
-        showError(message);
+        return report(error);
       }
-      return false;
     },
-    [appSettings.searchHotkey, showError, updateSettings]
+    [showError, t, updateSettingsWithResult]
   );
   const setSearchScopeMode = useCallback(
     async (next: SearchScopeMode) => {
@@ -187,6 +194,5 @@ function arraysEqual<T>(left: readonly T[], right: readonly T[]) {
 }
 
 function normalizeOptionalPath(path?: string | null) {
-  const normalized = path?.trim().replace(/\\+/g, "/").replace(/\/+$/g, "");
-  return normalized || undefined;
+  return path ? normalizeScanRootPath(path) || undefined : undefined;
 }

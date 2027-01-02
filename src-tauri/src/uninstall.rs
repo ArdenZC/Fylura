@@ -19,6 +19,10 @@ use crate::app_data::redirected;
 #[cfg(any(test, target_os = "macos", all(windows, not(feature = "native-qa"))))]
 use crate::app_data::APP_IDENTIFIER;
 use crate::app_data::DATABASE_NAME;
+#[cfg(target_os = "macos")]
+mod macos_cleanup;
+#[cfg(target_os = "macos")]
+use macos_cleanup::Plan;
 #[cfg(windows)]
 mod windows_cleanup;
 #[cfg(windows)]
@@ -40,12 +44,44 @@ fn safe_trash_name(name: &std::ffi::OsStr) -> bool {
         .any(|candidate| name.eq_ignore_ascii_case(candidate))
 }
 
+fn database_entry_name(name: &std::ffi::OsStr) -> bool {
+    ["", "-wal", "-shm", "-journal"].iter().any(|suffix| {
+        name.eq_ignore_ascii_case(std::ffi::OsStr::new(&format!("{DATABASE_NAME}{suffix}")))
+    })
+}
+
+#[cfg(all(target_os = "macos", test))]
+fn clean_owned_root(root: &Path) -> Result<CleanupResult, String> {
+    Plan::prepare(root, true)?.finish()
+}
+
+#[cfg(target_os = "macos")]
+fn clean_application_data_roots(
+    data_root: &Path,
+    cache_root: &Path,
+    credentials: &impl crate::ai::settings::CredentialStore,
+) -> Result<(CleanupResult, CleanupResult), String> {
+    let data = Plan::prepare_data_root(data_root)?;
+    let cache = Plan::prepare(cache_root, true)?;
+    crate::ai::settings::cleanup_profile_ids(credentials)?;
+    data.verify()?;
+    let cache_result = cache
+        .finish()
+        .map_err(|e| format!("cache cleanup incomplete, data and credentials preserved: {e}"))?;
+    data.verify()
+        .map_err(|e| format!("cache cleaned, data and credentials preserved: {e}"))?;
+    crate::ai::settings::clear_current_ai_credentials(credentials)
+        .map_err(|e|format!("cache cleaned, credentials incomplete, database preserved. Retry explicit cleanup: {e}"))?;
+    let data_result=data.finish().map_err(|e|format!("credentials and cache cleaned, data cleanup incomplete. Inspect the remaining app data before retrying: {e}"))?;
+    Ok((data_result, cache_result))
+}
+
 #[cfg(all(windows, test))]
 fn clean_owned_root(root: &Path) -> Result<CleanupResult, String> {
     windows_cleanup::Cleanup::prepare(root, true)?.finish()
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn clean_owned_root(root: &Path) -> Result<CleanupResult, String> {
     let metadata = match fs::symlink_metadata(root) {
         Ok(metadata) => metadata,
@@ -73,7 +109,7 @@ fn clean_owned_root(root: &Path) -> Result<CleanupResult, String> {
     })
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn validate_owned_root(root: &Path) -> Result<(), String> {
     match fs::symlink_metadata(root) {
         Ok(metadata) if metadata.is_dir() && !redirected(&metadata) => Ok(()),
@@ -88,7 +124,7 @@ fn validate_owned_root(root: &Path) -> Result<(), String> {
 // Never start keyring removal if a known SQLite file is locked, read-only,
 // redirected, or inaccessible. Probe without modifying the files or reading
 // their contents, including when the current database is corrupt.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn reserve_database_cleanup(data_root: &Path) -> Result<(), String> {
     for suffix in ["", "-wal", "-shm", "-journal"] {
         let path = data_root.join(format!("{DATABASE_NAME}{suffix}"));
@@ -122,7 +158,7 @@ fn clean_application_data_roots(
     Ok((data.finish()?, cache_result))
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn clean_application_data_roots(
     data_root: &Path,
     cache_root: &Path,
@@ -147,7 +183,7 @@ fn clean_application_data_roots(
     Ok((data_result, cache_result))
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn clean_directory_contents(
     directory: &Path,
     preserved: &mut usize,
@@ -159,11 +195,7 @@ fn clean_directory_contents(
         let entry = entry.map_err(|_| "could not inspect a Fylura data item".to_string())?;
         let path = entry.path();
         let name = entry.file_name();
-        if keep_db
-            && ["", "-wal", "-shm", "-journal"].iter().any(|suffix| {
-                name.eq_ignore_ascii_case(std::ffi::OsStr::new(&format!("{DATABASE_NAME}{suffix}")))
-            })
-        {
+        if keep_db && database_entry_name(&name) {
             continue;
         }
         if safe_trash_name(&name) {
@@ -245,6 +277,8 @@ pub fn clean_current_user_data() -> Result<String, String> {
     verify_interactive_owner()?;
     cleanup_checkpoint("locate-app-data");
     let (data_root, cache_root) = application_data_roots()?;
+    #[cfg(target_os = "macos")]
+    let extra = MacExtras::prepare()?;
     cleanup_checkpoint("enumerate-and-remove-ai-credentials");
     let (data_result, cache_result) =
         clean_application_data_roots(&data_root, &cache_root, &SystemCredentialStore)?;
@@ -252,7 +286,7 @@ pub fn clean_current_user_data() -> Result<String, String> {
     #[cfg(target_os = "macos")]
     cleanup_checkpoint("remove-preferences-and-login-item");
     #[cfg(target_os = "macos")]
-    let logs_result = clean_macos_preferences_and_launch_agent()?;
+    let logs_result = extra.finish()?;
     #[cfg(not(target_os = "macos"))]
     let logs_result = CleanupResult {
         preserved_safe_trash_roots: 0,
@@ -278,23 +312,69 @@ fn cleanup_checkpoint(phase: &str) {
     }
 }
 
-#[cfg(target_os = "macos")]
-fn clean_macos_preferences_and_launch_agent() -> Result<CleanupResult, String> {
-    let home =
-        dirs::home_dir().ok_or_else(|| "Fylura user home directory is unavailable".to_string())?;
-    let preferences = home
-        .join("Library")
-        .join("Preferences")
-        .join("com.startlan.fylura.plist");
-    for name in ["Fylura.plist", "com.startlan.fylura.plist"] {
-        remove_current_macos_launch_agent(&home, name)?;
+#[cfg(any(test, target_os = "macos"))]
+fn finish_extras(
+    mut run: impl FnMut(usize) -> Result<CleanupResult, String>,
+) -> Result<CleanupResult, String> {
+    let scopes = [
+        "Fylura.plist login item",
+        "bundle login item",
+        "preferences",
+        "logs",
+    ];
+    let mut result = CleanupResult {
+        preserved_safe_trash_roots: 0,
+    };
+    for (index, label) in scopes.iter().enumerate() {
+        let step=run(index).map_err(|e|format!(
+            "Partial cleanup. Database, cache and credentials cleared. Completed or absent [{}]. Could not finish {label} ({e}). Not attempted [{}]. Check retained items and retry explicit cleanup.",
+            scopes[..index].join(", "),scopes[index+1..].join(", ")
+        ))?;
+        result.preserved_safe_trash_roots += step.preserved_safe_trash_roots;
     }
-    remove_exact_regular_file(&preferences, "Fylura preferences")?;
-    let logs = home.join("Library").join("Logs").join(APP_IDENTIFIER);
-    clean_owned_root(&logs)
+    Ok(result)
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
+struct MacExtras([Plan; 4]);
+
+#[cfg(target_os = "macos")]
+impl MacExtras {
+    fn prepare() -> Result<Self, String> {
+        let library = dirs::home_dir()
+            .ok_or("Fylura home directory unavailable")?
+            .join("Library");
+        Ok(Self([
+            Plan::prepare(&library.join("LaunchAgents/Fylura.plist"), false)?,
+            Plan::prepare(
+                &library.join("LaunchAgents/com.startlan.fylura.plist"),
+                false,
+            )?,
+            Plan::prepare(
+                &library.join("Preferences/com.startlan.fylura.plist"),
+                false,
+            )?,
+            Plan::prepare(&library.join("Logs").join(APP_IDENTIFIER), true)?,
+        ]))
+    }
+    fn finish(self) -> Result<CleanupResult, String> {
+        let mut plans = self.0.into_iter();
+        finish_extras(|index| {
+            let plan = plans.next().expect("one bound plan per scope");
+            if let Some(name) = ["Fylura.plist", "com.startlan.fylura.plist"].get(index) {
+                return remove_current_macos_launch_agent(plan, name);
+            }
+            plan.finish()
+        })
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+fn remove_exact_regular_file(path: &Path, _item: &str) -> Result<(), String> {
+    Plan::prepare(path, false)?.finish().map(|_| ())
+}
+
+#[cfg(all(test, not(target_os = "macos")))]
 fn remove_exact_regular_file(path: &Path, item: &str) -> Result<(), String> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
@@ -328,30 +408,30 @@ fn is_owned_macos_launch_agent(name: &str, document: &plist::Value, executable: 
     else {
         return false;
     };
-    let Some(program) = arguments.first().and_then(plist::Value::as_string) else {
+    let Some(argv0) = arguments.first().and_then(plist::Value::as_string) else {
         return false;
     };
+    // launchd uses Program, when present, independently of argv[0]. A
+    // bundle-relative executable cannot be verified against this path.
+    let matches_executable = |path: &str| {
+        Path::new(path).is_absolute()
+            && fs::canonicalize(path).is_ok_and(|candidate| candidate == executable)
+    };
     label == Some(expected_label)
-        && fs::canonicalize(program)
-            .map(|program| program == executable)
-            .unwrap_or(false)
+        && !dictionary.contains_key("BundleProgram")
+        && matches_executable(argv0)
+        && match dictionary.get("Program") {
+            Some(program) => program.as_string().is_some_and(matches_executable),
+            None => true,
+        }
 }
 
 #[cfg(target_os = "macos")]
-fn remove_current_macos_launch_agent(home: &Path, name: &str) -> Result<(), String> {
+fn remove_current_macos_launch_agent(plan: Plan, name: &str) -> Result<CleanupResult, String> {
     use std::process::Command;
-
-    let path = home.join("Library").join("LaunchAgents").join(name);
-    let metadata = match fs::symlink_metadata(&path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(_) => return Err("could not inspect Fylura login item".to_string()),
+    let Some(document) = plan.login_item()? else {
+        return plan.finish();
     };
-    if !metadata.is_file() || metadata.file_type().is_symlink() {
-        return Err("Fylura login item was not a regular file and was preserved".to_string());
-    }
-    let document = plist::Value::from_file(&path)
-        .map_err(|_| "could not read Fylura login item".to_string())?;
     let current_executable = std::env::current_exe()
         .map_err(|_| "could not verify the Fylura login item executable".to_string())?;
     let current_executable = fs::canonicalize(&current_executable)
@@ -379,13 +459,9 @@ fn remove_current_macos_launch_agent(home: &Path, name: &str) -> Result<(), Stri
     if is_loaded {
         cleanup_checkpoint("stop-login-item");
         let uid = unsafe { libc::geteuid() };
+        plan.verify()?;
         let bootout = Command::new("/bin/launchctl")
-            .args([
-                "bootout",
-                &format!("gui/{uid}"),
-                path.to_str()
-                    .ok_or_else(|| "Fylura login item path is invalid".to_string())?,
-            ])
+            .args(["bootout", &format!("gui/{uid}/{label}")])
             .output()
             .map_err(|_| "could not stop the Fylura login item".to_string())?;
         if !bootout.status.success() {
@@ -409,7 +485,8 @@ fn remove_current_macos_launch_agent(home: &Path, name: &str) -> Result<(), Stri
         }
     }
     cleanup_checkpoint("remove-login-item-file");
-    remove_exact_regular_file(&path, "Fylura login item")
+    plan.finish()
+        .map_err(|e| format!("login item stopped or inactive, plist deletion incomplete: {e}"))
 }
 
 #[cfg(test)]
@@ -481,7 +558,27 @@ mod tests {
         }
     }
 
-    fn test_root(label: &str) -> PathBuf {
+    #[test]
+    fn each_mac_extra_failure_reports_completed_and_unattempted_scopes() {
+        for failure in 0..4 {
+            let mut attempted = Vec::new();
+            let error = finish_extras(|index| {
+                attempted.push(index);
+                if failure == index {
+                    return Err("injected".into());
+                }
+                Ok(CleanupResult {
+                    preserved_safe_trash_roots: 0,
+                })
+            })
+            .unwrap_err();
+            assert_eq!(attempted, (0..=failure).collect::<Vec<_>>());
+            assert!(error.contains("credentials cleared") && error.contains("injected"));
+            assert!(error.contains("Not attempted") && error.contains("retry explicit cleanup"));
+        }
+    }
+
+    pub(super) fn test_root(label: &str) -> PathBuf {
         crate::path_filter::managed_test_temp_dir().join(format!(
             "fylura-uninstall-{label}-{}-{}",
             std::process::id(),
@@ -679,13 +776,22 @@ mod tests {
 
     #[test]
     fn cleanup_preserves_credentials_when_database_path_is_unreadable() {
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            check_unusable_database_entry(suffix);
+        }
+    }
+
+    fn check_unusable_database_entry(suffix: &str) {
         use crate::ai::settings::CredentialStore;
 
         let root = test_root("unreadable-database");
         let data_root = root.join("Application Support").join(APP_IDENTIFIER);
         let cache_root = root.join("Caches").join(APP_IDENTIFIER);
-        fs::create_dir_all(data_root.join(DATABASE_NAME)).unwrap();
+        let unusable = data_root.join(format!("{DATABASE_NAME}{suffix}"));
+        fs::create_dir_all(&unusable).unwrap();
+        fs::write(unusable.join("preserve"), b"original").unwrap();
         fs::create_dir_all(&cache_root).unwrap();
+        fs::write(cache_root.join("snapshot"), b"cache").unwrap();
         let credentials = TestCredentials::default();
         credentials.set("main-key").unwrap();
         credentials.set_profile("orphan", "orphan-key").unwrap();
@@ -695,7 +801,9 @@ mod tests {
         let error = clean_application_data_roots(&data_root, &cache_root, &credentials)
             .expect_err("a database directory cannot be inspected as a regular file");
         assert!(error.contains("database"));
-        assert!(data_root.join(DATABASE_NAME).is_dir());
+        assert!(unusable.is_dir());
+        assert_eq!(fs::read(unusable.join("preserve")).unwrap(), b"original");
+        assert_eq!(fs::read(cache_root.join("snapshot")).unwrap(), b"cache");
         assert_eq!(credentials.get().unwrap().as_deref(), Some("main-key"));
         assert_eq!(
             credentials.get_profile("orphan").unwrap().as_deref(),
@@ -1035,6 +1143,39 @@ mod tests {
             &document,
             &executable
         ));
+
+        let with_key = |key: &str, value: plist::Value| {
+            let mut agent = dictionary.clone();
+            agent.insert(key.to_string(), value);
+            is_owned_macos_launch_agent(
+                "Fylura.plist",
+                &plist::Value::Dictionary(agent),
+                &executable,
+            )
+        };
+        let current = plist::Value::String(executable.to_string_lossy().into_owned());
+        assert!(with_key("Program", current.clone()));
+        assert!(!with_key("Program", plist::Value::Boolean(true)));
+        assert!(!with_key(
+            "Program",
+            plist::Value::String("./Fylura".into())
+        ));
+        assert!(!with_key("BundleProgram", current));
+
+        let root = test_root("foreign-launch-agent");
+        fs::create_dir_all(&root).unwrap();
+        let other = root.join("foreign");
+        fs::write(&other, b"foreign program").unwrap();
+        assert!(!with_key(
+            "Program",
+            plist::Value::String(
+                fs::canonicalize(&other)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            ),
+        ));
+        fs::remove_dir_all(root).unwrap();
 
         dictionary.insert(
             "Label".to_string(),

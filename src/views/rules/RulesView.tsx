@@ -256,7 +256,7 @@ export function RulesView() {
     setRunState({ kind: "running", context });
     try {
       const durableScope = await resolveLegacyLibraryScope(scope);
-      const { summary } = await tauriApi.executeRulesForScopeV2(
+      const { summary, partial } = await tauriApi.executeRulesForScopeV2(
         durableScope,
         catalogRevision,
         "all_changed_or_rule_changed",
@@ -264,6 +264,16 @@ export function RulesView() {
       );
       if (!runResultIsCurrent(context)) {
         markStaleIfCurrent(context);
+        return;
+      }
+      if (partial) {
+        const message = t(partial.failedBatch == null ? "automationRunRevalidation" : "automationRunPartial")
+          .replace("{updated}", String(summary.updated))
+          .replace("{revision}", String(partial.committedLibraryRevision))
+          .replace("{batch}", String(partial.failedBatch));
+        setRunState({ kind: "failed", context, message });
+        // A failed refresh must not erase the durable prefix receipt.
+        await refreshManagedViews().catch(() => undefined);
         return;
       }
       await refreshManagedViews();

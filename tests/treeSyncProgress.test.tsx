@@ -24,7 +24,7 @@ async function click(text: string) {
 beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.spyOn(api, "disposeTree").mockResolvedValue(undefined);
-  vi.spyOn(api, "scanTree").mockResolvedValue({ cursor: "once", verified: 1, verifiedBytes: 42 });
+  vi.spyOn(api, "scanTree").mockResolvedValue({ cursor: "once", phase: "enumerating", observed: 3, verified: 0, verifiedBytes: 0 });
   container = document.body.appendChild(document.createElement("div"));
   root = createRoot(container);
   await act(async () => root.render(
@@ -50,6 +50,19 @@ it("keeps planning unavailable until the same scan finishes", async () => {
   expect(container.querySelector(".sync-plan")).not.toBeNull();
   expect(container.textContent).not.toContain("继续核验");
   expect(onBusy).toHaveBeenLastCalledWith(false);
+});
+
+it("keeps discovery distinct from checked content through the next cursor", async () => {
+  const resume = vi.spyOn(api, "resumeTree")
+    .mockResolvedValueOnce({ cursor: "second", phase: "hashing", observed: 4, verified: 1, verifiedBytes: 4 })
+    .mockResolvedValueOnce(finished);
+  expect(container.textContent).toContain("已发现 3 项，已核验 0 个文件");
+  await click("继续核验");
+  expect(container.textContent).toContain("已发现 4 项，已核验 1 个文件");
+  expect(container.querySelector(".sync-plan")).toBeNull();
+  await click("继续核验");
+  expect(resume).toHaveBeenLastCalledWith(vi.mocked(api.scanTree).mock.calls[0][0], "second");
+  expect(container.querySelector(".sync-plan")).not.toBeNull();
 });
 
 it("ignores results returned after cancelling a continuation", async () => {

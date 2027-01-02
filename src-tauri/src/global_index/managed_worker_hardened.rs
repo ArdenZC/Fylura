@@ -36,6 +36,10 @@ const MAX_ATTEMPTS: i64 = 3;
 const MAX_STORED_RESPONSE_BYTES: usize = 64 * 1024;
 const RESOURCE_POLICY_RECHECK: Duration = Duration::from_secs(5);
 
+#[path = "managed_worker_hardened/root.rs"]
+mod root;
+use root::ManagedRoot;
+
 #[derive(Debug, Clone)]
 pub(crate) struct ManagedAiJob {
     pub id: String,
@@ -45,6 +49,7 @@ pub(crate) struct ManagedAiJob {
     platform_file_id: String,
     source_provider: String,
     source_revision: i64,
+    root: Option<ManagedRoot>,
     claimed_file: Option<crate::fs_safety::physical::PhysicalFileIdentity>,
     pub global_entry_id: String,
     pub managed_scope_id: String,
@@ -58,15 +63,30 @@ pub(crate) struct ManagedAiJob {
 }
 
 impl ManagedAiJob {
+    fn authorized_access(&self) -> bool {
+        if let Some(root) = self.root.as_ref() {
+            return root.live_for(&self.path) && self.live_access();
+        }
+        // Only pre-existing synthetic unit-test providers have no host path.
+        #[cfg(test)]
+        if self.platform_file_id.starts_with("worker-test:")
+            || self.platform_file_id.starts_with("semantic-e2e:")
+        {
+            return self.live_access();
+        }
+        false
+    }
+
     fn live_access(&self) -> bool {
         #[cfg(windows)]
         if self.source_provider == super::models::PROVIDER_WINDOWS_MFT_USN {
-            return super::windows::service::visibility::readable_size(
+            return super::windows::service::visibility::readable_size_and_mtime(
                 &self.path,
                 &self.volume_id,
                 &self.platform_file_id,
                 false,
-            ) == Some(self.size);
+            )
+            .is_some_and(|(size, mtime)| size == self.size && Some(mtime) == self.modified_at_fs);
         }
         // Synthetic unit-test providers carry no host path. Real recursive
         // and Spotlight entries must stay readable on the claimed object.
@@ -329,6 +349,7 @@ impl Database {
                         platform_file_id: row.get(11)?,
                         source_provider: row.get(12)?,
                         source_revision: row.get(13)?,
+                        root: None,
                         claimed_file: None,
                     })
                 })
@@ -338,6 +359,7 @@ impl Database {
             transaction.commit()?;
             return Ok(None);
         };
+        job.root = ManagedRoot::load(&transaction, &job.managed_scope_id)?;
 
         let updated = transaction.execute(
             r#"
@@ -394,7 +416,7 @@ impl Database {
         job: &ManagedAiJob,
         expected_provider: &str,
     ) -> Result<ValidationDisposition, DbError> {
-        if !job.live_access() {
+        if !job.authorized_access() {
             return Ok(ValidationDisposition::Stale("managed_ai_entry_unreadable"));
         }
         let conn = self.conn()?;
@@ -514,6 +536,7 @@ impl Database {
             return Ok(ValidationDisposition::Stale("managed_ai_entry_unreadable"));
         }
         if !source_authorized
+            || job.root != ManagedRoot::load(conn, &job.managed_scope_id)?
             || current_path != job.path
             || !super::repository::managed_scope_still_matches(
                 conn,
@@ -550,7 +573,7 @@ impl Database {
     ) -> Result<bool, DbError> {
         // Never hold a writer lock while opening a file. The subsequent
         // transaction binds this proof to the same volume, file and path.
-        if !job.live_access() {
+        if !job.authorized_access() {
             self.stale_managed_ai_job(job, "managed_ai_entry_unreadable")?;
             return Ok(false);
         }
@@ -968,12 +991,7 @@ fn run_worker(
         db.set_managed_ai_work_wakes_armed(config.is_some());
         let eligible = config
             .as_ref()
-            .map(|config| {
-                db.has_eligible_managed_ai_work(match config.provider {
-                    AIProviderKind::Ollama => "local",
-                    AIProviderKind::OpenAICompatible => "cloud",
-                })
-            })
+            .map(|config| db.has_eligible_managed_ai_work(config.destination()))
             .transpose();
         match eligible {
             Ok(Some(true)) => {}
@@ -1002,10 +1020,7 @@ fn run_worker(
         db.set_managed_ai_work_wakes_armed(settings.is_some());
         let mut policy_blocked_with_pending_work = false;
         if let Some((settings, revision)) = settings {
-            let desired_provider = match settings.provider {
-                AIProviderKind::Ollama => "local",
-                AIProviderKind::OpenAICompatible => "cloud",
-            };
+            let desired_provider = settings.destination();
             // Settings can change while the credential store is open. Re-arm
             // with the new provider before reserving resources. The claim still
             // validates the actual queue and policy in its transaction.
@@ -1148,15 +1163,12 @@ fn process_job(
         let _ = db.block_managed_ai_job(job, "ai_disabled");
         return;
     }
-    let expected_provider = match settings.provider {
-        AIProviderKind::Ollama => "local",
-        AIProviderKind::OpenAICompatible => "cloud",
-    };
+    let expected_provider = settings.destination();
     if job.provider != expected_provider {
         let _ = db.block_managed_ai_job(job, "managed_ai_provider_changed");
         return;
     }
-    if expected_provider == "cloud" && settings.api_key.is_empty() {
+    if settings.provider == AIProviderKind::OpenAICompatible && settings.api_key.is_empty() {
         let _ = db.block_managed_ai_job(job, "cloud_provider_or_credentials_required");
         return;
     }
@@ -1333,6 +1345,10 @@ pub(crate) fn build_managed_ai_request(job: &ManagedAiJob, settings: &AISettings
 /// alone cannot distinguish A -> B -> A while a request is in flight.
 pub(crate) fn retire_changed_settings_claims(tx: &Transaction<'_>) -> Result<(), DbError> {
     let now = unix_now();
+    // Preserve the original assessment for history but remove its authority
+    // in the same transaction as the endpoint, profile or privacy change.
+    tx.execute("UPDATE ai_analysis_state SET status='stale',last_error='managed_ai_settings_changed',updated_at=?1
+        WHERE status='completed' AND user_corrected=0", [now])?;
     let affected = {
         let mut statement = tx.prepare(
             "UPDATE ai_jobs SET status = 'stale', completed_at = ?1,
@@ -1984,6 +2000,7 @@ mod tests {
             platform_file_id: String::new(),
             source_provider: PROVIDER_RECURSIVE_FALLBACK.to_string(),
             source_revision: 0,
+            root: None,
             claimed_file: None,
             global_entry_id: "entry".to_string(),
             managed_scope_id: "scope".to_string(),

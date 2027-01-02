@@ -298,6 +298,32 @@ mod tests {
     use rusqlite::Connection;
 
     #[test]
+    fn hard_links_have_independent_path_rows_and_one_physical_identity() {
+        let mut known = KnownEntries::default();
+        let mut one = input(7);
+        one.file_attributes |= crate::global_index::models::MACOS_FILE_ATTRIBUTE_HARD_LINK;
+        let mut two = one.clone();
+        two.path = "/tmp/second.txt".into();
+        two.name = "second.txt".into();
+        assert_eq!(one.platform_file_id, two.platform_file_id);
+        assert_ne!(one.entry_id(), two.entry_id());
+        known.upsert(&one);
+        known.upsert(&two);
+        let mut queue = PendingUpdates::default();
+        queue.append_incremental(vec![one.clone(), two.clone()], vec![], false);
+        assert_eq!(queue.upserts.len(), 2);
+        let removed = known.current_entry_id_for_path(&one.path).unwrap();
+        queue.append_incremental(vec![], vec![removed.clone()], false);
+        known.forget_entry_id(&removed);
+        assert_eq!(
+            known.current_entry_id_for_path(&two.path),
+            Some(two.entry_id())
+        );
+        assert_eq!(queue.upserts.len(), 1);
+        assert!(queue.upserts.contains_key(&two.entry_id()));
+    }
+
+    #[test]
     fn known_entries_is_bidirectional_and_delayed_old_remove_is_ignored() {
         let mut known = KnownEntries::default();
         let old = input(11);

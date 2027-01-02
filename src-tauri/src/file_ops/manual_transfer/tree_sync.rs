@@ -622,16 +622,16 @@ fn run_page(
     mut page: PageBudget,
 ) -> Result<serde_json::Value, String> {
     let result = scan.and_then(|mut scan| {
-        let start = scan.count();
+        let start = scan.progress();
         match scan.advance(runtime, &mut page) {
             Ok(()) => {
                 let plan = Arc::new(build_plan(runtime, scan, &page)?);
                 let response = serde_json::json!({"items":plan.items,"visible":plan.visible,"hidden":plan.hidden,"mirrorAllowed":plan.mirror_allowed});
                 Ok((response, Some(plan), None))
             }
-            Err(e) if matches!(e.as_str(), PAGE_FULL | TIME_LIMIT) && scan.count() > start && scan.has_more() => {
+            Err(e) if matches!(e.as_str(), PAGE_FULL | TIME_LIMIT) && scan.progress() > start => {
                 let cursor = uuid::Uuid::new_v4().to_string();
-                let response = serde_json::json!({"cursor":cursor,"verified":scan.count(),"verifiedBytes":scan.verified_bytes});
+                let response = serde_json::json!({"cursor":cursor,"phase":scan.phase(),"observed":scan.observed(),"verified":scan.verified,"verifiedBytes":scan.verified_bytes});
                 Ok((response, None, Some((cursor, Box::new(scan)))))
             }
             Err(e) => Err(e),

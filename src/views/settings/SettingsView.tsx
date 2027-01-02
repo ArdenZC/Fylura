@@ -4,6 +4,7 @@ import { openFolderDialog } from "../../utils/openFolderDialog";
 import { tauriApi, type GlobalHotkeyStatus } from "../../api/tauriApi";
 import { useCommandContext, useI18nContext, useNavigationContext, useSettingsContext, useThemeContext, useWindowContext } from "../../contexts/AppContexts";
 import {
+  settingsRootKey,
   removeSearchRoot,
   removeDefaultScanRoot,
   toggleSearchRoot,
@@ -15,6 +16,7 @@ import { useScanManagerStore } from "../../store/useScanManagerStore";
 import { useAppStore } from "../../store/useAppStore";
 import { useBackgroundIndexerStore } from "../../store/useBackgroundIndexerStore";
 import { useAIProcessingModeStore } from "../../store/useAIProcessingModeStore";
+import { refreshManagedViews } from "../../store/managedScope";
 import { useWatcherStatusStore } from "../../store/useWatcherStatusStore";
 import {
   explicitSingleSelectionId,
@@ -49,7 +51,7 @@ import {
 } from "./aiSettingsModel";
 import { FileShortcuts, shortcutMessages } from "./sections/FileShortcuts";
 import { shortcutConflict, FILE_SHORTCUTS, acceleratorFromKeyboardEvent, formatHotkeyLabel, isValidSearchHotkey } from "../../utils/hotkeys";
-import { compactPath, localizedStableError, normalizePathLike, readableError } from "../../utils/viewHelpers";
+import { compactPath, localizedStableError, readableError } from "../../utils/viewHelpers";
 import { globalIndexStatusText as translateGlobalIndexStatus } from "../../utils/globalIndexStatus";
 import { buttonSecondary, cn } from "../../utils/tw";
 import {
@@ -396,6 +398,7 @@ export function SettingsView() {
   const [developerMode, setDeveloperMode] = useState(readDeveloperMode);
   const [aiAdvancedOpen, setAiAdvancedOpen] = useState(false);
   const [secretRevealResetVersion, setSecretRevealResetVersion] = useState(0);
+  const hotkeyRequestRef = useRef(0);
   const hotkeyCaptureRef = useRef<HTMLDivElement | null>(null);
   const hotkeyTriggerRef = useRef<HTMLButtonElement | null>(null);
   const aiSaveRequestRef = useRef(0);
@@ -462,8 +465,9 @@ export function SettingsView() {
 
   useEffect(() => {
     let disposed = false;
+    const request = hotkeyRequestRef.current;
     void tauriApi.getGlobalHotkeyStatus().then((status) => {
-      if (!disposed) {
+      if (!disposed && request === hotkeyRequestRef.current) {
         setGlobalHotkeyStatus(status);
         setGlobalHotkeyError(status?.error ?? "");
       }
@@ -670,10 +674,10 @@ export function SettingsView() {
   }
 
   function backgroundRootState(root: SearchRootSetting) {
-    const normalized = normalizeSettingsRoot(root.path);
-    if (currentBackgroundRoot && normalizeSettingsRoot(currentBackgroundRoot) === normalized) return "indexing";
-    if (pendingBackgroundRoots.some((path) => normalizeSettingsRoot(path) === normalized)) return "queued";
-    if (completedBackgroundRoots.some((path) => normalizeSettingsRoot(path) === normalized)) return "completed";
+    const normalized = settingsRootKey(root.path);
+    if (currentBackgroundRoot && settingsRootKey(currentBackgroundRoot) === normalized) return "indexing";
+    if (pendingBackgroundRoots.some((path) => settingsRootKey(path) === normalized)) return "queued";
+    if (completedBackgroundRoots.some((path) => settingsRootKey(path) === normalized)) return "completed";
     return "idle";
   }
 
@@ -698,8 +702,11 @@ export function SettingsView() {
       showStatus(conflict === "reserved" ? copy.reserved : t("hotkeyConflictHint"), "warning");
       return;
     }
+    const request = ++hotkeyRequestRef.current;
     const saved = await setSearchHotkey(next);
+    if (request !== hotkeyRequestRef.current) return;
     const status = await tauriApi.getGlobalHotkeyStatus().catch(() => null);
+    if (request !== hotkeyRequestRef.current) return;
     setGlobalHotkeyStatus(status);
     if (saved) {
       showStatus(t("hotkeySaved"));
@@ -902,7 +909,13 @@ export function SettingsView() {
     setAiSettingsSaveError(false);
     setAiConnectionStatus(null);
     try {
-      await tauriApi.saveAISettings(next);
+      try {
+        await tauriApi.saveAISettings(next);
+      } finally {
+        // Even a failed credential readback can follow a durable revision
+        // change. Invalidate in-flight Inspector requests before reading back.
+        void refreshManagedViews().catch(() => undefined);
+      }
       const saved = await tauriApi.getAISettings();
       if (requestedKeyAction === "replace" && !saved.apiKeyConfigured) {
         throw new Error(t("aiCredentialReadbackFailed"));
@@ -1466,9 +1479,6 @@ export function SettingsView() {
   );
 }
 
-function normalizeSettingsRoot(path: string) {
-  return normalizePathLike(path.trim());
-}
 
 function defaultAISettingsFromPreset(preset?: AIProviderPreset): AISettings | null {
   if (!preset) return null;

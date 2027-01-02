@@ -96,6 +96,15 @@ export function TimelineView() {
   }).length;
   const resultSummary = summarizeOperationLogs(lastExecutionLogs);
   const resultState = operationResultState(resultSummary, Boolean(executionError));
+  const resultTitle = {
+    success: "organizeResultSuccessTitle",
+    partial: "organizeResultPartialTitle",
+    failed: "organizeResultFailedTitle",
+    canceled: "organizeResultCanceledTitle",
+    "no-changes": "organizeResultNoChangesTitle",
+    manual_review: "historyStatusManualReview",
+    pending: "historyStatusPending"
+  } as const;
   const ResultIcon = resultState === "success" ? CheckCircle2 : resultState === "canceled" || resultState === "no-changes" ? CircleSlash2 : TriangleAlert;
   const executeButtonLabel = t("executeSelectedWithCount").replace("{count}", executableSelectedCount.toLocaleString());
   const confirmationTitle = confirmationTone === "danger"
@@ -195,8 +204,10 @@ export function TimelineView() {
             <div className="flex items-start gap-3">
               <ResultIcon className={cn("mt-0.5 shrink-0", resultState === "success" ? "text-[var(--zc-success-text)]" : resultState === "failed" ? "text-[var(--zc-danger-text)]" : "text-[var(--zc-warning-text)]")} size={20} aria-hidden="true" />
               <div>
-                <h3 id="organize-result-title" className="font-semibold text-[var(--zc-text-primary)]">{t(resultState === "success" ? "organizeResultSuccessTitle" : resultState === "partial" ? "organizeResultPartialTitle" : resultState === "failed" ? "organizeResultFailedTitle" : resultState === "canceled" ? "organizeResultCanceledTitle" : "organizeResultNoChangesTitle")}</h3>
+                <h3 id="organize-result-title" className="font-semibold text-[var(--zc-text-primary)]">{t(resultTitle[resultState])}</h3>
                 {lastExecutionLogs.length ? <p className="mt-1 text-sm text-[var(--zc-text-secondary)]">{t("organizeResultSummary").replace("{success}", resultSummary.success.toLocaleString()).replace("{skipped}", resultSummary.skipped.toLocaleString()).replace("{failed}", resultSummary.failed.toLocaleString())}</p> : null}
+                {resultSummary.manualReview > 0 ? <p className="mt-1 text-sm tabular-nums text-[var(--zc-warning-text)]">{t("historyStatusManualReview")} · {resultSummary.manualReview.toLocaleString()}</p> : null}
+                {resultSummary.pending > 0 ? <p className="mt-1 text-sm tabular-nums text-[var(--zc-warning-text)]">{t("historyStatusPending")} · {resultSummary.pending.toLocaleString()}</p> : null}
                 {executionError ? <p className="mt-1 text-sm text-[var(--zc-danger-text)]">{executionError}</p> : null}
               </div>
             </div>

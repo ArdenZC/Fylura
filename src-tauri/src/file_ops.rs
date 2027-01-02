@@ -445,6 +445,7 @@ pub async fn execute_moves<R: Runtime>(
     app: AppHandle<R>,
     db: State<'_, Database>,
     cancel: State<'_, OperationCancellationToken>,
+    operation_owner: Option<String>,
     request: ExecuteMovesByIdRequest,
 ) -> Result<ExecuteMovesResult, String> {
     require_main_window(&window)?;
@@ -456,7 +457,7 @@ pub async fn execute_moves<R: Runtime>(
         .flat_map(|operation| [operation.source_path.clone(), operation.target_path.clone()])
         .collect::<Vec<_>>();
     let app_data_dir = app.path().app_data_dir().ok();
-    let guard = cancel.begin()?;
+    let guard = cancel.begin_owned(operation_owner)?;
     let cancel_flag = Arc::clone(&cancel.cancel);
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = guard;
@@ -482,6 +483,7 @@ pub async fn materialize_provider_preview<R: Runtime>(
     app: AppHandle<R>,
     db: State<'_, Database>,
     cancel: State<'_, OperationCancellationToken>,
+    operation_owner: Option<String>,
     request: MaterializeProviderRequest,
 ) -> Result<MaterializeProviderResult, String> {
     require_main_window(&window)?;
@@ -528,7 +530,7 @@ pub async fn materialize_provider_preview<R: Runtime>(
     let request_preview_id = request.preview_id.clone();
     let request_file_id = request.file_id.clone();
     let db = db.inner().clone();
-    let guard = cancel.begin()?;
+    let guard = cancel.begin_owned(operation_owner)?;
     #[cfg(target_os = "macos")]
     let cancel_flag = std::sync::Arc::clone(&cancel.cancel);
     tauri::async_runtime::spawn_blocking(move || {
@@ -639,9 +641,14 @@ pub(crate) async fn execute_canonical_operations<R: Runtime>(
 pub fn cancel_operations<R: Runtime>(
     window: WebviewWindow<R>,
     cancel: State<'_, OperationCancellationToken>,
+    operation_owner: Option<String>,
 ) -> Result<(), String> {
     require_main_window(&window)?;
-    transfer_control::cancel_current(&cancel);
+    if let Some(id) = operation_owner {
+        cancel.cancel_owner(&id);
+    } else {
+        transfer_control::cancel_current(&cancel);
+    }
     Ok(())
 }
 
@@ -817,9 +824,28 @@ pub async fn resolve_operation_recovery<R: Runtime>(
     request: RecoveryActionRequest,
 ) -> Result<RecoveryActionResult, String> {
     require_main_window(&window)?;
+    let db = db.inner().clone();
+    let guard = cancel.begin()?;
+    let cancel_flag = Arc::clone(&cancel.cancel);
+    let app_data_dir = app.path().app_data_dir().ok();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
+        let emitter = TauriOperationProgressEmitter::new(app);
+        run_recovery_action(&db, request, cancel_flag, &emitter, app_data_dir)
+    })
+    .await
+    .map_err(|error| format!("recovery action task failed: {error}"))?
+}
+
+fn run_recovery_action(
+    db: &Database,
+    request: RecoveryActionRequest,
+    cancel_flag: Arc<AtomicBool>,
+    emitter: &impl OperationProgressEmitter,
+    app_data_dir: Option<PathBuf>,
+) -> Result<RecoveryActionResult, String> {
     let action = request.action.trim().to_ascii_lowercase();
     check_recovery_action_capability(&action)?;
-    let db = db.inner().clone();
     let original = db
         .get_operation_log_by_id(&request.log_id)
         .map_err(|error| error.to_string())?
@@ -842,10 +868,7 @@ pub async fn resolve_operation_recovery<R: Runtime>(
     } else {
         original.restore_claim_path.clone()
     };
-    let recovery_claim_exists = source_cleanup_recovery
-        && expected_claim_path
-            .as_deref()
-            .is_some_and(|path| fs::symlink_metadata(path).is_ok());
+    let recovery_claim_exists = source_cleanup_recovery && cleanup_claim_present(&original)?;
     let recovering_backup = !source_cleanup_recovery
         && (original.operation_type == "replace"
             || (is_copy_replacement_log(&original) && original.operation_phase == "manual_review"));
@@ -873,29 +896,18 @@ pub async fn resolve_operation_recovery<R: Runtime>(
                 .ok_or_else(|| "recovery_claim_missing".to_string())?,
         )
     };
-    let mut backup_identity = None;
-    let recovery_identity_matches = if source_cleanup_recovery {
-        if recovery_claim_exists {
-            source_cleanup_claim_identity_matches(&original, &recovery_source_path)
-                .map_err(|_| "recovery_claim_identity_unreadable".to_string())?
-        } else {
-            recovery::journal_identity_matches(&original, &recovery_source_path)
-                .map_err(|_| "recovery_source_identity_unreadable".to_string())?
-        }
+    // Pin the same object that passed journal verification. A later
+    // PREPARED observation is not a substitute for this authorization.
+    let mut verified = if source_cleanup_recovery {
+        verified_cleanup_source(&original, &recovery_source_path)?
     } else if recovering_backup {
-        let verified = verified_replacement_backup_identity(&original, &recovery_source_path)
-            .map_err(|_| "recovery_claim_identity_mismatch".to_string())?;
-        // A Recovery action may run later on a worker. Rebind the executor
-        // to the verified object, never a new occupant of the same path.
-        backup_identity = Some(verified);
-        true
+        verified_replacement_backup_identity(&original, &recovery_source_path)
+            .map_err(|_| "recovery_claim_identity_mismatch")?
     } else {
-        restore_claim_identity_matches(&original, &recovery_source_path)
-            .map_err(|_| "recovery_claim_identity_unreadable".to_string())?
+        recovery::verified_restore_claim_identity(&original, &recovery_source_path)
+            .map_err(|_| "recovery_claim_identity_unreadable")?
+            .ok_or("recovery_claim_identity_mismatch")?
     };
-    if !recovery_identity_matches {
-        return Err("recovery_claim_identity_mismatch".to_string());
-    }
 
     let (operation_type, target_path) = match action.as_str() {
         "retry_cleanup" | "retry_source_retirement" | "retry-source-retirement"
@@ -904,6 +916,9 @@ pub async fn resolve_operation_recovery<R: Runtime>(
             ("permanent_delete".to_string(), None)
         }
         "keep_both" | "keep-both" | "keepboth" => {
+            if source_cleanup_recovery && !recovery_claim_exists {
+                return keep_existing_pair(db, original, &verified, &cancel_flag);
+            }
             let target = if source_cleanup_recovery {
                 recovery_action_target_path(
                     &original,
@@ -967,164 +982,281 @@ pub async fn resolve_operation_recovery<R: Runtime>(
         is_executable: Some(true),
     };
 
-    let guard = cancel.begin()?;
-    let cancel_flag = Arc::clone(&cancel.cancel);
-    let app_data_dir = app.path().app_data_dir().ok();
-    tauri::async_runtime::spawn_blocking(move || {
-        let _guard = guard;
-        let emitter = TauriOperationProgressEmitter::new(app);
-        let action_result = execute_moves_with_precondition(
-            &db,
-            ExecuteMovesRequest {
-                operations: vec![operation],
-            },
-            cancel_flag,
-            &emitter,
-            app_data_dir,
-            None,
-            backup_identity.map(OperationPrecondition::ExpectedIdentity),
-        )?;
-        let action_log = action_result
-            .logs
-            .into_iter()
-            .next()
-            .ok_or_else(|| "recovery_action_log_missing".to_string())?;
-        if action_log.status != "success" {
-            return Err(action_log
-                .error_message
-                .clone()
-                .unwrap_or_else(|| "recovery_action_failed".to_string()));
-        }
+    let retiring = source_cleanup_recovery && operation.operation_type == "permanent_delete";
+    let precondition = if retiring {
+        verified = verified_retirement_source(&source_path, &verified, &cancel_flag)?;
+        OperationPrecondition::SourceRetirement(verified, &original)
+    } else {
+        OperationPrecondition::ExpectedIdentity(verified)
+    };
+    let action_result = execute_moves_with_precondition(
+        db,
+        ExecuteMovesRequest {
+            operations: vec![operation],
+        },
+        cancel_flag,
+        emitter,
+        app_data_dir,
+        None,
+        Some(precondition),
+    )?;
+    let action_log = action_result
+        .logs
+        .into_iter()
+        .next()
+        .ok_or_else(|| "recovery_action_log_missing".to_string())?;
+    if action_log.status != "success" {
+        return Err(action_log
+            .error_message
+            .clone()
+            .unwrap_or_else(|| "recovery_action_failed".to_string()));
+    }
 
-        let mut updated = original;
-        if retry_source_cleanup
-            || (source_cleanup_recovery && action_log.operation_type == "permanent_delete")
-        {
-            updated.status = "success".to_string();
-            updated.error_message = None;
-            updated.operation_phase = "completed".to_string();
-            updated.source_claim_path = None;
-            updated.can_undo = updated.operation_type != "permanent_delete";
-            updated.can_restore = updated.can_undo;
-            updated.restore_status = "not_restored".to_string();
-            updated.restore_phase = "idle".to_string();
-            updated.restore_error = None;
-            db.finalize_source_cleanup_retry(
-                &updated.id,
-                expected_claim_path
-                    .as_deref()
-                    .ok_or_else(|| "recovery_source_claim_missing".to_string())?,
-                updated.can_restore,
-            )
-            .map_err(|error| error.to_string())?;
-            return Ok(RecoveryActionResult {
-                original_log: updated,
-                target_path: None,
-                action_log,
-            });
-        }
-        if source_cleanup_recovery {
-            updated.status = "manual_review".to_string();
-            updated.operation_phase = "manual_review".to_string();
-            updated.source_claim_path = None;
-            updated.can_undo = false;
-            updated.can_restore = false;
-            updated.restored_at = None;
-            updated.restore_status = "manual_review".to_string();
-            updated.restore_phase = "manual_review".to_string();
-            updated.restore_error = Some(match action_log.operation_type.as_str() {
-                "move" => format!(
-                    "recovery_action_keep_both_completed:{}",
-                    action_log.path_after
-                ),
-                _ => format!("recovery_action_completed:{}", action_log.path_after),
-            });
+    let mut updated = original;
+    if retry_source_cleanup
+        || (source_cleanup_recovery && action_log.operation_type == "permanent_delete")
+    {
+        updated.status = "success".to_string();
+        updated.error_message = None;
+        updated.operation_phase = "completed".to_string();
+        updated.source_claim_path = None;
+        updated.can_undo = updated.operation_type != "permanent_delete";
+        updated.can_restore = updated.can_undo;
+        updated.restore_status = "not_restored".to_string();
+        updated.restore_phase = "idle".to_string();
+        updated.restore_error = None;
+        db.finalize_source_cleanup_retry(
+            &updated.id,
+            expected_claim_path
+                .as_deref()
+                .ok_or_else(|| "recovery_source_claim_missing".to_string())?,
+            updated.can_restore,
+        )
+        .map_err(|error| error.to_string())?;
+        return Ok(RecoveryActionResult {
+            original_log: updated,
+            target_path: None,
+            action_log,
+        });
+    }
+    if source_cleanup_recovery {
+        updated.status = "manual_review".to_string();
+        updated.operation_phase = "manual_review".to_string();
+        updated.source_claim_path = None;
+        updated.can_undo = false;
+        updated.can_restore = false;
+        updated.restored_at = None;
+        updated.restore_status = "manual_review".to_string();
+        updated.restore_phase = "manual_review".to_string();
+        updated.restore_error = Some(match action_log.operation_type.as_str() {
+            "move" => format!(
+                "recovery_action_keep_both_completed:{}",
+                action_log.path_after
+            ),
+            _ => format!("recovery_action_completed:{}", action_log.path_after),
+        });
+        updated.restore_claim_path = Some(action_log.path_after.clone());
+        updated.restore_claim_created_at = action_log.claim_created_at.clone();
+        updated.restore_claim_platform_file_id = action_log.target_platform_file_id.clone();
+        updated.restore_claim_platform_volume_id = action_log.target_platform_volume_id.clone();
+        updated.restore_claim_full_hash = action_log.target_full_hash.clone();
+        db.finalize_source_cleanup_recovery_action(
+            &updated,
+            expected_claim_path
+                .as_deref()
+                .ok_or_else(|| "recovery_source_claim_missing".to_string())?,
+        )
+        .map_err(|error| error.to_string())?;
+        return Ok(RecoveryActionResult {
+            original_log: updated,
+            target_path: Some(action_log.path_after.clone()),
+            action_log,
+        });
+    }
+    updated.status = "manual_review".to_string();
+    updated.can_undo = false;
+    updated.can_restore = false;
+    updated.restored_at = None;
+    updated.restore_status = "manual_review".to_string();
+    // This is a resolved human decision, not an active restore phase.  Do
+    // not leave it in `completed`, because startup reconciliation treats
+    // manual-review/completed rows as interrupted restore journals.
+    updated.restore_phase = "manual_review".to_string();
+    updated.restore_error = Some(match action_log.operation_type.as_str() {
+        "copy" => format!(
+            "recovery_action_keep_both_completed:{}",
+            action_log.path_after
+        ),
+        "move" => format!("recovery_action_move_completed:{}", action_log.path_after),
+        "permanent_delete" => "recovery_action_delete_completed".to_string(),
+        _ => "recovery_action_completed".to_string(),
+    });
+    match action_log.operation_type.as_str() {
+        "move" => {
             updated.restore_claim_path = Some(action_log.path_after.clone());
             updated.restore_claim_created_at = action_log.claim_created_at.clone();
             updated.restore_claim_platform_file_id = action_log.target_platform_file_id.clone();
             updated.restore_claim_platform_volume_id = action_log.target_platform_volume_id.clone();
             updated.restore_claim_full_hash = action_log.target_full_hash.clone();
-            db.finalize_source_cleanup_recovery_action(
-                &updated,
-                expected_claim_path
-                    .as_deref()
-                    .ok_or_else(|| "recovery_source_claim_missing".to_string())?,
-            )
-            .map_err(|error| error.to_string())?;
-            return Ok(RecoveryActionResult {
-                original_log: updated,
-                target_path: Some(action_log.path_after.clone()),
-                action_log,
-            });
         }
-        updated.status = "manual_review".to_string();
-        updated.can_undo = false;
-        updated.can_restore = false;
-        updated.restored_at = None;
-        updated.restore_status = "manual_review".to_string();
-        // This is a resolved human decision, not an active restore phase.  Do
-        // not leave it in `completed`, because startup reconciliation treats
-        // manual-review/completed rows as interrupted restore journals.
-        updated.restore_phase = "manual_review".to_string();
-        updated.restore_error = Some(match action_log.operation_type.as_str() {
-            "copy" => format!(
-                "recovery_action_keep_both_completed:{}",
-                action_log.path_after
-            ),
-            "move" => format!("recovery_action_move_completed:{}", action_log.path_after),
-            "permanent_delete" => "recovery_action_delete_completed".to_string(),
-            _ => "recovery_action_completed".to_string(),
-        });
-        match action_log.operation_type.as_str() {
-            "move" => {
-                updated.restore_claim_path = Some(action_log.path_after.clone());
-                updated.restore_claim_created_at = action_log.claim_created_at.clone();
-                updated.restore_claim_platform_file_id = action_log.target_platform_file_id.clone();
-                updated.restore_claim_platform_volume_id =
-                    action_log.target_platform_volume_id.clone();
-                updated.restore_claim_full_hash = action_log.target_full_hash.clone();
-            }
-            "copy"
-                if updated.operation_type == "replace" || updated.restore_claim_path.is_none() =>
-            {
-                updated.restore_claim_path = Some(action_log.source_path.clone());
-                updated.restore_claim_created_at = action_log.claim_created_at.clone();
-                updated.restore_claim_platform_file_id = action_log.source_platform_file_id.clone();
-                updated.restore_claim_platform_volume_id =
-                    action_log.source_platform_volume_id.clone();
-                updated.restore_claim_full_hash = action_log.source_full_hash.clone();
-            }
-            "permanent_delete" => clear_restore_claim(&mut updated),
-            _ => {}
+        "copy" if updated.operation_type == "replace" || updated.restore_claim_path.is_none() => {
+            updated.restore_claim_path = Some(action_log.source_path.clone());
+            updated.restore_claim_created_at = action_log.claim_created_at.clone();
+            updated.restore_claim_platform_file_id = action_log.source_platform_file_id.clone();
+            updated.restore_claim_platform_volume_id = action_log.source_platform_volume_id.clone();
+            updated.restore_claim_full_hash = action_log.source_full_hash.clone();
         }
-        db.finalize_operation_recovery_action(&updated, expected_claim_path.as_deref())
-            .map_err(|error| error.to_string())?;
-        Ok(RecoveryActionResult {
-            original_log: updated,
-            target_path: (action_log.operation_type != "permanent_delete")
-                .then(|| action_log.path_after.clone()),
-            action_log,
-        })
+        "permanent_delete" => clear_restore_claim(&mut updated),
+        _ => {}
+    }
+    db.finalize_operation_recovery_action(&updated, expected_claim_path.as_deref())
+        .map_err(|error| error.to_string())?;
+    Ok(RecoveryActionResult {
+        original_log: updated,
+        target_path: (action_log.operation_type != "permanent_delete")
+            .then(|| action_log.path_after.clone()),
+        action_log,
     })
-    .await
-    .map_err(|error| format!("recovery action task failed: {error}"))?
 }
 
-fn source_cleanup_claim_identity_matches(
+fn cleanup_claim_present(log: &OperationLogDto) -> Result<bool, String> {
+    let path = log
+        .source_claim_path
+        .as_deref()
+        .ok_or("recovery_source_claim_missing")?;
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err("recovery_claim_identity_unreadable".into()),
+    }
+}
+
+fn verified_cleanup_source(
     log: &OperationLogDto,
-    claim_path: &Path,
-) -> Result<bool, String> {
-    let expected = expected_identity_from_log(log)
-        .ok_or_else(|| "recovery_claim_identity_missing".to_string())?;
+    path: &Path,
+) -> Result<crate::fs_safety::ExpectedFileIdentity, String> {
+    let expected = expected_identity_from_log(log).ok_or("recovery_claim_identity_missing")?;
+    // A replacement's target_* fields identify its backup, not a published copy.
+    if is_replacement_log(log)
+        || [&expected.platform_volume_id, &expected.platform_file_id]
+            .iter()
+            .any(|field| field.as_deref().is_none_or(|v| v.is_empty() || v == "0"))
+        || (log.claim_platform_file_id.is_some()
+            && log.claim_platform_file_id != expected.platform_file_id)
+        || (log.claim_platform_volume_id.is_some()
+            && log.claim_platform_volume_id != expected.platform_volume_id)
+    {
+        return Err("recovery_claim_identity_mismatch".into());
+    }
     let actual = if expected.full_hash.is_some() || expected.sample_hash.is_some() {
-        crate::fs_safety::capture_identity(claim_path, None).map_err(|error| error.to_string())?
+        crate::fs_safety::capture_identity(path, None)
     } else {
-        crate::fs_safety::capture_namespace_identity_only(claim_path, None)
-            .map_err(|error| error.to_string())?
-    };
-    Ok(crate::fs_safety::recovery_identity_matches(
-        &expected, &actual,
-    ))
+        crate::fs_safety::capture_namespace_identity_only(path, None)
+    }
+    .map_err(|_| "recovery_claim_identity_unreadable")?;
+    if !crate::fs_safety::recovery_identity_matches(&expected, &actual) {
+        return Err("recovery_claim_identity_mismatch".into());
+    }
+    Ok(actual)
+}
+
+// A portable Move can have a namespace-only source record. Before
+// retiring it, establish current byte equivalence as well as ownership.
+fn verified_retirement_source(
+    path: &Path,
+    bound: &crate::fs_safety::ExpectedFileIdentity,
+    cancel: &AtomicBool,
+) -> Result<crate::fs_safety::ExpectedFileIdentity, String> {
+    let actual = crate::fs_safety::capture_namespace_identity(path, Some(cancel))
+        .map_err(|_| "recovery_source_identity_unreadable")?;
+    // A directory content manifest sums child bytes, not the directory's
+    // namespace length. Its root must still be the exact verified object.
+    if actual.platform_volume_id != bound.platform_volume_id
+        || actual.platform_file_id != bound.platform_file_id
+        || actual.modified_ns != bound.modified_ns
+        || (bound.full_hash.is_some() && actual.full_hash != bound.full_hash)
+        || (actual.size != bound.size && !path.is_dir())
+    {
+        return Err("recovery_claim_identity_mismatch".into());
+    }
+    Ok(actual)
+}
+
+fn verify_retirement_target(
+    log: &OperationLogDto,
+    source: &crate::fs_safety::ExpectedFileIdentity,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    let mismatch = "recovery_target_identity_mismatch";
+    let target = Path::new(&log.path_after);
+    if log.operation_phase != "source_cleanup_pending"
+        || log.status != "manual_review"
+        || !matches!(
+            log.operation_type.as_str(),
+            "move" | "move_rename" | "rename" | "move_to_trash"
+        )
+        || restore_source_binding(log).is_none()
+        || log.source_platform_volume_id != source.platform_volume_id
+        || log.source_platform_file_id != source.platform_file_id
+        || (log.target_platform_volume_id == source.platform_volume_id
+            && log.target_platform_file_id == source.platform_file_id)
+        || source.full_hash.is_none()
+        || journal_target_identity_matches(log, target) != Ok(true)
+    {
+        return Err(mismatch.into());
+    }
+    let published = crate::fs_safety::capture_namespace_identity(target, Some(cancel))
+        .map_err(|_| "recovery_target_identity_unreadable")?;
+    if published.platform_volume_id != log.target_platform_volume_id
+        || published.platform_file_id != log.target_platform_file_id
+        || published.size != source.size
+        || published.full_hash != source.full_hash
+    {
+        return Err(mismatch.into());
+    }
+    Ok(())
+}
+
+fn keep_existing_pair(
+    db: &Database,
+    mut log: OperationLogDto,
+    verified: &crate::fs_safety::ExpectedFileIdentity,
+    cancel: &AtomicBool,
+) -> Result<RecoveryActionResult, String> {
+    let source = verified_retirement_source(Path::new(&log.path_before), verified, cancel)?;
+    verify_retirement_target(&log, &source, cancel)?;
+    if cleanup_claim_present(&log)?
+        || verified_cleanup_source(&log, Path::new(&log.path_before))? != *verified
+    {
+        return Err("recovery_claim_identity_mismatch".into());
+    }
+    if cancel.load(Ordering::Acquire) {
+        return Err("operation_cancelled".into());
+    }
+    // Both objects are already where the user wants them. Record only the
+    // decision in the parent row. There is no Move or new undoable action.
+    let planned_claim = log
+        .source_claim_path
+        .take()
+        .ok_or("recovery_source_claim_missing")?;
+    log.operation_phase = "manual_review".into();
+    log.can_undo = false;
+    log.can_restore = false;
+    log.restored_at = None;
+    log.restore_status = "manual_review".into();
+    log.restore_phase = "manual_review".into();
+    log.restore_error = Some(format!(
+        "recovery_action_keep_both_completed:{}",
+        log.path_after
+    ));
+    clear_restore_claim(&mut log);
+    db.finalize_source_cleanup_recovery_action(&log, &planned_claim)
+        .map_err(|error| error.to_string())?;
+    Ok(RecoveryActionResult {
+        target_path: Some(log.path_after.clone()),
+        action_log: log.clone(),
+        original_log: log,
+    })
 }
 
 fn recovery_action_target_path(
@@ -1868,7 +2000,7 @@ mod tests {
         );
         let cross = expected_restore_identity_from_log(&log).expect("cross-volume identity");
         assert_eq!(cross.platform_volume_id.as_deref(), Some("volume-b"));
-        assert!(cross.platform_file_id.is_none());
+        assert_eq!(cross.platform_file_id.as_deref(), Some("target-file-id"));
 
         log.source_platform_volume_id = None;
         log.target_platform_volume_id = None;
@@ -1897,10 +2029,13 @@ mod tests {
             restore_volume_relation(&log),
             RestoreVolumeRelation::Unknown
         );
-        assert!(expected_restore_identity_from_log(&log)
-            .expect("target-only-volume identity")
-            .platform_file_id
-            .is_none());
+        assert_eq!(
+            expected_restore_identity_from_log(&log)
+                .expect("target-only-volume identity")
+                .platform_file_id
+                .as_deref(),
+            Some("target-file-id")
+        );
     }
 
     #[test]
@@ -1933,6 +2068,16 @@ mod tests {
         log.source_quick_hash = identity.quick_hash;
         log.source_full_hash = identity.full_hash.clone();
         log.target_full_hash = identity.full_hash;
+        if identity.platform_volume_id.is_some() && identity.platform_file_id.is_some() {
+            log.source_platform_volume_id = Some("other-volume".into());
+            log.target_platform_volume_id = identity.platform_volume_id;
+            log.target_platform_file_id = identity.platform_file_id;
+            assert!(operation_restore_identity_result(&log, &after).is_ok());
+            let alternate = root.join("same-content-other-object");
+            fs::copy(&after, &alternate).expect("independent file");
+            assert!(operation_restore_identity_result(&log, &alternate).is_err());
+            assert_eq!(restore_claim_identity_matches(&log, &alternate), Ok(false));
+        }
         log.source_platform_volume_id = None;
         log.target_platform_volume_id = None;
         log.source_platform_file_id = Some("old-source-id".to_string());
@@ -4062,5 +4207,219 @@ mod tests {
             self.reads += 1;
             Ok(bytes_read)
         }
+    }
+}
+
+#[cfg(all(test, any(windows, target_os = "macos")))]
+mod recovery_action_tests {
+    use super::manual_rename_tests::Fixture;
+    use super::*;
+
+    fn operation(source: &Path, target: &Path, kind: &str) -> OperationPreviewRequest {
+        OperationPreviewRequest {
+            id: new_job_id("recovery-action"),
+            file_id: RECOVERY_ACTION_FILE_ID.into(),
+            operation_type: kind.into(),
+            source_path: normalize_path(source),
+            target_path: normalize_path(target),
+            old_name: source.file_name().unwrap().to_str().unwrap().into(),
+            new_name: target.file_name().unwrap().to_str().unwrap().into(),
+            is_executable: Some(true),
+        }
+    }
+
+    fn pending_pair(f: &Fixture) -> OperationLogDto {
+        let target = f.root.join("published.txt");
+        let request = ExecuteMovesRequest {
+            operations: vec![operation(&f.source, &target, "move")],
+        };
+        persist_pending_operation_journal(&f.db, &request, "portable", "1").unwrap();
+        let mut log = f.db.get_pending_operation_logs().unwrap().remove(0);
+        fs::copy(&f.source, &target).unwrap();
+        // Portable moves can have physical receipts without a content hash.
+        apply_source_fingerprint(&mut log, &file_namespace_fingerprint(&f.source).unwrap());
+        apply_target_fingerprint(&mut log, &file_namespace_fingerprint(&target).unwrap());
+        assert_ne!(log.source_platform_file_id, log.target_platform_file_id);
+        log.claim_full_hash = None;
+        log.status = "manual_review".into();
+        log.operation_phase = "source_cleanup_pending".into();
+        f.db.save_operation_logs(&log.batch_id, std::slice::from_ref(&log))
+            .unwrap();
+        log
+    }
+
+    fn keep_both(f: &Fixture, log: &OperationLogDto) -> Result<RecoveryActionResult, String> {
+        run_recovery_action(
+            &f.db,
+            RecoveryActionRequest {
+                log_id: log.id.clone(),
+                action: "keep_both".into(),
+                target_path: None,
+            },
+            Arc::new(AtomicBool::new(false)),
+            &NoopOperationProgressEmitter,
+            None,
+        )
+    }
+
+    fn substitute(saved: &Path, path: &Path) {
+        // Retain the old object so an allocator cannot recycle its file ID.
+        fs::rename(path, saved).unwrap();
+        fs::copy(saved, path).unwrap();
+        let modified = fs::metadata(saved).unwrap().modified().unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+        let old = file_identity_fingerprint(saved).unwrap();
+        let new = file_identity_fingerprint(path).unwrap();
+        assert_eq!(old.full_hash, new.full_hash);
+        assert_eq!(old.modified_ns, new.modified_ns);
+        assert_ne!(old.platform_file_id, new.platform_file_id);
+    }
+
+    #[test]
+    fn recovery_restore_and_cleanup_claims_reject_same_name_substitution() {
+        for cleanup in [false, true] {
+            let f = Fixture::unindexed();
+            let mut log = pending_pair(&f);
+            let claim = f.root.join("claim.txt");
+            let verified = if cleanup {
+                fs::rename(&f.source, &claim).unwrap();
+                log.source_claim_path = Some(normalize_path(&claim));
+                verified_cleanup_source(&log, &claim).unwrap()
+            } else {
+                fs::rename(&log.path_after, &claim).unwrap();
+                log.operation_phase = "completed".into();
+                log.source_claim_path = None;
+                log.restore_status = "manual_review".into();
+                log.restore_phase = "manual_review".into();
+                log.restore_claim_path = Some(normalize_path(&claim));
+                log.restore_claim_platform_file_id = log.target_platform_file_id.clone();
+                log.restore_claim_platform_volume_id = log.target_platform_volume_id.clone();
+                recovery::verified_restore_claim_identity(&log, &claim)
+                    .unwrap()
+                    .unwrap()
+            };
+            f.db.save_operation_logs(&log.batch_id, std::slice::from_ref(&log))
+                .unwrap();
+            let saved = f.root.join("saved.txt");
+            substitute(&saved, &claim);
+            assert_eq!(
+                keep_both(&f, &log).unwrap_err(),
+                "recovery_claim_identity_mismatch"
+            );
+            assert_eq!(f.db.get_operation_logs(None).unwrap().len(), 1);
+
+            // Also simulate replacement after verification but before PREPARED.
+            // A fresh observation of the new object cannot authorize it.
+            let dest = f.root.join("recovered.txt");
+            let kind = if cleanup { "move" } else { "copy" };
+            let result = execute_moves_with_precondition(
+                &f.db,
+                ExecuteMovesRequest {
+                    operations: vec![operation(&claim, &dest, kind)],
+                },
+                Arc::new(AtomicBool::new(false)),
+                &NoopOperationProgressEmitter,
+                None,
+                None,
+                Some(OperationPrecondition::ExpectedIdentity(verified.clone())),
+            )
+            .unwrap();
+            assert_ne!(result.logs[0].status, "success", "{result:?}");
+            assert!(!dest.exists());
+            assert_eq!(fs::read(&claim).unwrap(), b"owned fixture");
+            assert_eq!(fs::read(&saved).unwrap(), b"owned fixture");
+
+            // Restore the authorized object to the slot. A namespace-only
+            // receipt can still be used to copy or move that object.
+            fs::rename(&claim, f.root.join("incoming.txt")).unwrap();
+            fs::rename(&saved, &claim).unwrap();
+            let accepted = execute_moves_with_precondition(
+                &f.db,
+                ExecuteMovesRequest {
+                    operations: vec![operation(&claim, &dest, kind)],
+                },
+                Arc::new(AtomicBool::new(false)),
+                &NoopOperationProgressEmitter,
+                None,
+                None,
+                Some(OperationPrecondition::ExpectedIdentity(verified)),
+            )
+            .unwrap();
+            assert_eq!(accepted.logs[0].status, "success", "{accepted:?}");
+            assert_eq!(fs::read(&dest).unwrap(), b"owned fixture");
+            assert_eq!(claim.exists(), !cleanup);
+            f.finish();
+        }
+    }
+
+    #[test]
+    fn recovery_retirement_rejects_missing_replaced_and_changed_publication() {
+        let f = Fixture::unindexed();
+        let log = pending_pair(&f);
+        let cancel = AtomicBool::new(false);
+        let bound = verified_cleanup_source(&log, &f.source).unwrap();
+        let source = verified_retirement_source(&f.source, &bound, &cancel).unwrap();
+        let check = || verify_retirement_target(&log, &source, &cancel);
+        check().unwrap();
+        let target = Path::new(&log.path_after);
+        let saved = f.root.join("saved.txt");
+        substitute(&saved, target);
+        assert_eq!(check().unwrap_err(), "recovery_target_identity_mismatch");
+        fs::rename(target, f.root.join("replacement.txt")).unwrap();
+        assert_eq!(check().unwrap_err(), "recovery_target_identity_mismatch");
+        fs::rename(&saved, target).unwrap();
+        check().unwrap();
+        fs::write(target, b"other fixture").unwrap();
+        // Same file, same length, no journaled hash. Only full comparison detects this.
+        assert_eq!(journal_target_identity_matches(&log, target), Ok(true));
+        assert_eq!(check().unwrap_err(), "recovery_target_identity_mismatch");
+        assert_eq!(fs::read(&f.source).unwrap(), b"owned fixture");
+        assert_eq!(fs::read(target).unwrap(), b"other fixture");
+        assert_eq!(f.db.get_operation_logs(None).unwrap().len(), 1);
+        f.finish();
+    }
+
+    #[test]
+    fn recovery_keep_both_without_claim_only_finalizes_the_existing_pair_once() {
+        let f = Fixture::unindexed();
+        let log = pending_pair(&f);
+        assert_eq!(log.path_before, log.source_path);
+        assert!(!cleanup_claim_present(&log).unwrap());
+        let source = verified_cleanup_source(&log, &f.source).unwrap();
+        let target = Path::new(&log.path_after);
+        let published = file_identity_fingerprint(target).unwrap();
+        let result = keep_both(&f, &log).unwrap();
+        assert_eq!(result.action_log.id, log.id);
+        assert_eq!(result.original_log.id, log.id);
+        assert_eq!(result.target_path.as_ref(), Some(&log.path_after));
+        let stale = keep_existing_pair(&f.db, log.clone(), &source, &AtomicBool::new(false));
+        assert!(stale
+            .unwrap_err()
+            .contains("journal changed before finalization"));
+        let logs = f.db.get_operation_logs(None).unwrap();
+        assert_eq!(logs.len(), 1);
+        let row = &logs[0];
+        assert_eq!(row.id, log.id);
+        assert_eq!(row.status, "manual_review");
+        assert_eq!(row.operation_phase, "manual_review");
+        assert!(row.source_claim_path.is_none() && row.restore_claim_path.is_none());
+        assert!(!row.can_restore && !row.can_undo);
+        assert_eq!(
+            row.restore_error,
+            Some(format!(
+                "recovery_action_keep_both_completed:{}",
+                log.path_after
+            ))
+        );
+        assert_eq!(verified_cleanup_source(&log, &f.source).unwrap(), source);
+        assert_eq!(file_identity_fingerprint(target).unwrap(), published);
+        assert_eq!(fs::read(&f.source).unwrap(), b"owned fixture");
+        assert!(!cleanup_claim_present(&log).unwrap());
+        f.finish();
     }
 }

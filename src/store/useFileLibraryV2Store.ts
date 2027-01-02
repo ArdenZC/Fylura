@@ -24,7 +24,7 @@ import type {
   UpdateLibrarySavedViewRequest,
   UpdateUserTagRequest
 } from "../types/domain";
-import { readableError } from "../utils/viewHelpers";
+import { readableError, scanRootComparisonKey } from "../utils/viewHelpers";
 
 export const FILE_LIBRARY_V2_PAGE_SIZE = 50;
 
@@ -97,9 +97,7 @@ export async function resolveLegacyLibraryScope(scope: LibraryScope): Promise<Fi
   return legacyScopeToFileLibraryScope(scope, roots);
 }
 
-export function normalizePathForComparison(value: string) {
-  return value.trim().replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
-}
+export const normalizePathForComparison = scanRootComparisonKey;
 
 export type InspectorDetailLoadResult =
   | { status: "applied"; detail: FileLibraryDetail; requestEpoch: number }

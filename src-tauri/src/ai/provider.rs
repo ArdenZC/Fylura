@@ -10,26 +10,15 @@ pub(super) const MAX_CHAT_BYTES: usize = 2 * 1024 * 1024;
 /// authorization snapshot is current. Denying the call never starts HTTP.
 pub type ChatDispatch<'a> = dyn Fn(&mut dyn FnMut()) -> bool + 'a;
 
-pub(super) enum ChatResponse {
-    Direct(reqwest::blocking::Response),
-    Managed(reqwest::Response),
-}
+pub(super) struct ChatResponse(reqwest::Response);
 
 impl ChatResponse {
     pub(super) fn status(&self) -> reqwest::StatusCode {
-        match self {
-            Self::Direct(response) => response.status(),
-            Self::Managed(response) => response.status(),
-        }
+        self.0.status()
     }
 
     pub(super) fn read_json(self, cancelled: &dyn Fn() -> bool) -> Result<String, AIProviderError> {
-        let mut response = match self {
-            Self::Direct(response) => {
-                return read_json_response(response, MAX_CHAT_BYTES, cancelled)
-            }
-            Self::Managed(response) => response,
-        };
+        let mut response = self.0;
         check_json_headers(
             response.content_length(),
             response.headers(),
@@ -84,9 +73,16 @@ pub(super) fn send_chat_http(
     };
 
     let error = |e: reqwest::Error| AIProviderError::new(e.without_url().to_string());
-    let Some(dispatch) = dispatch else {
-        return builder.send().map(ChatResponse::Direct).map_err(error);
+    // All chat calls, including one-off requests, must be interruptible even
+    // before the server returns its first byte. Never retry an authorized POST.
+    let direct = |submit: &mut dyn FnMut()| {
+        if cancelled() {
+            return false;
+        }
+        submit();
+        true
     };
+    let dispatch = dispatch.unwrap_or(&direct);
 
     // Reuse the provider's final URL, authentication, serialized JSON and
     // deadline. A blocking send cannot release the admission guard until the
@@ -128,7 +124,7 @@ pub(super) fn send_chat_http(
         }
         .map_err(error)
     })?;
-    Ok(ChatResponse::Managed(response))
+    Ok(ChatResponse(response))
 }
 
 pub(super) fn read_json_response(
@@ -258,6 +254,39 @@ impl Error for AIProviderError {}
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn one_off_http_can_cancel_before_server_headers() {
+        use std::{
+            net::TcpListener,
+            sync::atomic::{AtomicBool, Ordering},
+            time::{Duration, Instant},
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let request = reqwest::blocking::Client::new()
+            .post(format!("http://{}", listener.local_addr().unwrap()))
+            .timeout(Duration::from_secs(8))
+            .body("synthetic");
+        let cancelled = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let (tx, rx) = std::sync::mpsc::channel::<()>();
+            let signal = &cancelled;
+            scope.spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(4)))
+                    .unwrap();
+                assert_ne!(socket.read(&mut [0; 512]).unwrap(), 0);
+                signal.store(true, Ordering::Release);
+                let _ = rx.recv_timeout(Duration::from_secs(4));
+            });
+            let start = Instant::now();
+            let result = send_chat_http(request, None, &|| cancelled.load(Ordering::Acquire));
+            drop(tx);
+            assert!(matches!(result,Err(e) if e.to_string().contains("cancelled")));
+            assert!(start.elapsed() < Duration::from_secs(3));
+        });
+    }
 
     #[test]
     fn bounded_response_rejects_oversized_invalid_and_cancelled_reads_without_echo() {

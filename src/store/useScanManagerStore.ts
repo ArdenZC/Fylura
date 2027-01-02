@@ -42,6 +42,7 @@ const initialScanState: ScanStateData = {
 
 const terminalRunStatuses = new Set([
   "cancelled",
+  "cancelled_not_started",
   "completed",
   "completed_with_warnings",
   "failed",
@@ -53,6 +54,7 @@ let scanJobCanceled = false;
 let activeScanJobId: string | null = null;
 let activeManagedSessionId: string | null = null;
 let activeManagedRequest: ManagedScanRequest | null = null;
+let managedEpoch = 0;
 let activeDedupeParentScanJobId: string | null = null;
 let activeDedupeJobId: string | null = null;
 
@@ -224,63 +226,44 @@ function sessionStatusFromMappings(session: ScanSessionDto, runs: ScanRunDto[]):
 }
 
 function applyManagedStartSnapshot(start: ManagedScanStartDto) {
-  const runRevisions = Object.fromEntries(start.runs.map((run) => [run.id, run.revision]));
-  setManagedSessionState({
-    session: start.session,
-    runs: start.runs,
-    runRevisions,
-    sessionRevision: start.session.revision,
-    sessionId: start.session.id
+  const state = useScanManagerStore.getState();
+  const { session, runs } = start;
+  if (activeManagedSessionId && session.id !== activeManagedSessionId) return;
+  if (state.scanSession?.id === session.id) {
+    if (session.revision < state.lastSessionRevision
+      || (isTerminalSessionStatus(state.scanSession.status) && !isTerminalSessionStatus(session.status))) return;
+    const incoming = new Map(runs.map((run) => [run.id, run]));
+    for (const previous of state.scanRuns) {
+      const run = incoming.get(previous.id);
+      if (!run || run.generation !== previous.generation || run.revision < previous.revision
+        || (terminalRunStatuses.has(previous.status) && !terminalRunStatuses.has(run.status))) return;
+    }
+  }
+  activeManagedSessionId = session.id;
+  useScanManagerStore.setState({
+    activeScanSessionId: session.id,
+    activeScanRunId: runs.find((run) => ["queued", "running", "cancelling"].includes(run.status))?.id ?? null,
+    scanSession: session,
+    scanRuns: runs,
+    lastRunRevision: Math.max(0, ...runs.map((run) => run.revision)),
+    lastSessionRevision: session.revision,
+    scanState: { ...state.scanState, status: scanStatusForBackendStatus(session.status) }
   });
 }
 
-function setManagedSessionState(input: {
-  session: ScanSessionDto;
-  runs: ScanRunDto[];
-  runRevisions: Record<string, number>;
-  sessionRevision: number;
-  sessionId: string;
-}) {
-  useScanManagerStore.setState((state) => ({
-    activeScanSessionId: input.sessionId,
-    activeScanRunId: input.runs.find((run) => ["queued", "running", "cancelling"].includes(run.status))?.id ?? null,
-    scanSession: input.session,
-    scanRuns: input.runs,
-    lastRunRevision: Math.max(0, ...Object.values(input.runRevisions)),
-    lastSessionRevision: input.sessionRevision,
-    seenManagedEventIds: state.seenManagedEventIds
-  }));
-}
-
 async function hydrateManagedScanState(signal?: AbortSignal) {
-  const request = activeManagedRequest;
-  if (request) {
-    const snapshot = await tauriApi.startManagedScan(request);
-    if (!signal?.aborted) applyManagedStartSnapshot(snapshot);
-    return;
-  }
-
+  const epoch = managedEpoch;
+  // Admission is owned by scanPaths. Refreshing must not resubmit a request.
+  if (activeManagedRequest && !activeManagedSessionId) return;
   const persistedSessionId = activeManagedSessionId ?? persistedScanSessionId();
-  if (persistedSessionId) activeManagedSessionId = persistedSessionId;
   const sessionId = persistedSessionId
     ?? (await tauriApi.listScanRuns(undefined, undefined, 100))
       .find((run) => run.parentSessionId && ["queued", "running", "cancelling"].includes(run.status))
       ?.parentSessionId;
-  if (!sessionId || signal?.aborted) return;
+  if (!sessionId || signal?.aborted || epoch !== managedEpoch) return;
   const snapshot = await tauriApi.getManagedScanSnapshot(sessionId);
-  if (signal?.aborted) return;
-  activeManagedSessionId = sessionId;
-  applyManagedStartSnapshot({
-    session: snapshot.session,
-    runs: snapshot.runs
-  });
-  useScanManagerStore.setState((state) => ({
-    scanState: {
-      ...state.scanState,
-      status: scanStatusForBackendStatus(snapshot.session.status),
-      progress: state.scanState.progress
-    }
-  }));
+  if (signal?.aborted || epoch !== managedEpoch || snapshot.session.id !== sessionId) return;
+  applyManagedStartSnapshot(snapshot);
 }
 
 function persistedScanSessionId() {
@@ -372,10 +355,11 @@ export const useScanManagerStore = create<ScanManagerStore>((set, get) => ({
             );
             if (decision === "ignore") return;
             if (decision === "refresh") {
+              const epoch = managedEpoch;
               try {
                 await hydrateManagedScanState(signal);
               } catch (error) {
-                if (signal.aborted) return;
+                if (signal.aborted || epoch !== managedEpoch) return;
                 set((current) => ({
                   scanState: { ...current.scanState, error: readableError(error) }
                 }));
@@ -508,6 +492,7 @@ export const useScanManagerStore = create<ScanManagerStore>((set, get) => ({
   },
   setDefaultScanRoots: (roots) => set({ defaultScanRoots: roots }),
   reset: () => {
+    managedEpoch++;
     scanJobCanceled = false;
     activeScanJobId = null;
     activeManagedSessionId = null;
@@ -540,7 +525,10 @@ export const useScanManagerStore = create<ScanManagerStore>((set, get) => ({
       return;
     }
 
+    const beforeRegistration = managedEpoch;
     await get().initializeScanListeners();
+    if (beforeRegistration !== managedEpoch || get().isScanning) return;
+    const epoch = ++managedEpoch;
     scanJobCanceled = false;
     activeManagedSessionId = null;
     activeManagedRequest = {
@@ -564,17 +552,11 @@ export const useScanManagerStore = create<ScanManagerStore>((set, get) => ({
 
     try {
       const start = await tauriApi.startManagedScan(activeManagedRequest);
+      if (epoch !== managedEpoch) return;
       activeManagedSessionId = start.session.id;
       activeDedupeParentScanJobId = start.session.id;
       activeDedupeJobId = null;
       applyManagedStartSnapshot(start);
-      set((state) => ({
-        scanState: {
-          ...state.scanState,
-          status: scanStatusForBackendStatus(start.session.status),
-          progress: state.scanState.progress
-        }
-      }));
       if (scanJobCanceled) {
         const runToCancel = start.runs.find((run) =>
           ["queued", "running", "cancelling"].includes(run.status)
@@ -582,6 +564,7 @@ export const useScanManagerStore = create<ScanManagerStore>((set, get) => ({
         if (runToCancel) await tauriApi.cancelScanRun(runToCancel.id);
       }
       const session = await waitForManagedSession(start.session.id);
+      if (epoch !== managedEpoch) return;
       // A root that ended in `requires_reconciliation` still persisted every file it
       // managed to observe, so its scope is valid and the library must refresh.
       // Excluding it here was what left the UI showing stale contents after a scan.
@@ -604,6 +587,7 @@ export const useScanManagerStore = create<ScanManagerStore>((set, get) => ({
       if (completedScanRoots.length) {
         useManagedScope.getState().setCurrentScanScope(completedScanRoots, session.id);
         await refreshManagedViews();
+        if (epoch !== managedEpoch) return;
       }
       if (finalStatus === "canceled") {
         useAppStore.getState().showSuccess(t("scanCanceled"));
@@ -621,6 +605,7 @@ export const useScanManagerStore = create<ScanManagerStore>((set, get) => ({
         useAppStore.getState().showError(session.errorMessage ?? t("unknown"));
       }
     } catch (error) {
+      if (epoch !== managedEpoch) return;
       if (activeManagedSessionId === null && isScanAdmissionBusy(error)) {
         activeManagedRequest = null;
         set({ scanState: initialScanState });
@@ -633,8 +618,11 @@ export const useScanManagerStore = create<ScanManagerStore>((set, get) => ({
       }));
       useAppStore.getState().showError(message);
     } finally {
-      activeScanJobId = null;
-      set({ isScanning: false, isCancelingScan: false });
+      if (epoch === managedEpoch) {
+        activeManagedRequest = null;
+        activeScanJobId = null;
+        set({ isScanning: false, isCancelingScan: false });
+      }
     }
   },
   handleScan: async () => {
@@ -657,6 +645,7 @@ export const useScanManagerStore = create<ScanManagerStore>((set, get) => ({
   },
   cancelScan: async () => {
     if (!get().isScanning || get().isCancelingScan) return;
+    const epoch = managedEpoch;
     scanJobCanceled = true;
     set((state) => ({
       isCancelingScan: true,
@@ -669,6 +658,7 @@ export const useScanManagerStore = create<ScanManagerStore>((set, get) => ({
       if (!activeRunId) return;
       await tauriApi.cancelScanRun(activeRunId);
     } catch (error) {
+      if (epoch !== managedEpoch) return;
       scanJobCanceled = false;
       const message = readableError(error);
       set((state) => ({

@@ -66,6 +66,8 @@ const RULE_RECOVERY_RETRY_DELAYS: [Duration; 2] =
 enum ScanError {
     #[error("scan root does not exist: {0}")]
     MissingRoot(String),
+    #[error("permission denied reading scan root: {0}")]
+    RootPermission(String),
     #[error("scan root is not a readable file-system path: {0}")]
     InvalidRoot(String),
     #[error("metadata error at {path}: {source}")]
@@ -545,7 +547,7 @@ pub async fn scan_directory<R: Runtime>(
             .first()
             .ok_or_else(|| "The legacy scan request has no effective run.".to_string())?;
         if is_terminal_scan_status(&run.status) {
-            return legacy_summary_or_error(run, &job_kind, 0, Instant::now());
+            return legacy_summary_or_error(run, &job_kind, None);
         }
         return Err(format!(
             "Scan request is already active: {}.",
@@ -566,7 +568,7 @@ pub async fn scan_directory<R: Runtime>(
     let session_id = admission.session.id;
     let run_ids = admission.runs;
     let result = tauri::async_runtime::spawn_blocking(move || -> Result<ScanSummary, String> {
-        run_managed_session(
+        let summary = run_managed_session(
             app,
             db.clone(),
             jobs,
@@ -582,7 +584,7 @@ pub async fn scan_directory<R: Runtime>(
         let record = db
             .get_scan_run_record(&run_id)
             .map_err(|error| error.to_string())?;
-        legacy_summary_or_error(&record.dto, &legacy_job_kind, 0, Instant::now())
+        legacy_summary_or_error(&record.dto, &legacy_job_kind, summary)
     })
     .await
     .map_err(|error| ScanError::Join(error.to_string()).to_string())?;
@@ -1074,7 +1076,7 @@ fn run_managed_session<R: Runtime>(
     jobs: ScanJobManager,
     dedupe_jobs: DedupeJobManager,
     work: ManagedSessionWork,
-) -> Result<(), ScanError> {
+) -> Result<Option<ScanSummary>, ScanError> {
     let ManagedSessionWork {
         session_id,
         runs,
@@ -1082,6 +1084,7 @@ fn run_managed_session<R: Runtime>(
         legacy,
     } = work;
     let mut watcher_root_ids = HashSet::new();
+    let mut terminal_summary = None;
     for run in runs {
         let Some(guard) = guards.remove(&run.id) else {
             continue;
@@ -1096,23 +1099,26 @@ fn run_managed_session<R: Runtime>(
             cancel_flag,
             legacy.as_ref(),
         );
-        if let Err(error) = result {
-            let record = db.get_scan_run_record(&run.id).ok();
-            let still_active = record
-                .as_ref()
-                .is_some_and(|record| !is_terminal_scan_status(&record.dto.status));
-            if still_active {
-                if let Err(abort_error) = abort_scan_run(&app, &db, &run.id, error) {
-                    eprintln!(
-                        "Managed scan run {} failed to finalize: {abort_error}",
-                        run.id
-                    );
+        match result {
+            Ok(summary) => terminal_summary = summary,
+            Err(error) => {
+                let record = db.get_scan_run_record(&run.id).ok();
+                let still_active = record
+                    .as_ref()
+                    .is_some_and(|record| !is_terminal_scan_status(&record.dto.status));
+                if still_active {
+                    if let Err(abort_error) = abort_scan_run(&app, &db, &run.id, error) {
+                        eprintln!(
+                            "Managed scan run {} failed to finalize: {abort_error}",
+                            run.id
+                        );
+                    }
+                } else if record
+                    .as_ref()
+                    .is_none_or(|record| record.dto.status != "cancelled")
+                {
+                    eprintln!("Managed scan run {} failed: {error}", run.id);
                 }
-            } else if record
-                .as_ref()
-                .is_none_or(|record| record.dto.status != "cancelled")
-            {
-                eprintln!("Managed scan run {} failed: {error}", run.id);
             }
         }
         // A mutation/watcher fence can supersede a legacy scan's snapshot
@@ -1138,7 +1144,7 @@ fn run_managed_session<R: Runtime>(
             eprintln!("Unable to schedule watcher reconciliation after scan completion: {error}");
         }
     }
-    Ok(())
+    Ok(terminal_summary)
 }
 
 fn run_scan_run<R: Runtime>(
@@ -1149,7 +1155,7 @@ fn run_scan_run<R: Runtime>(
     run_id: &str,
     cancel_flag: Arc<AtomicBool>,
     legacy: Option<&LegacyScanContext>,
-) -> Result<(), ScanError> {
+) -> Result<Option<ScanSummary>, ScanError> {
     let claimed = match db.claim_queued_scan_run(run_id) {
         Ok(record) => record,
         Err(error) => {
@@ -1158,13 +1164,13 @@ fn run_scan_run<R: Runtime>(
                 .ok()
                 .is_some_and(|record| is_terminal_scan_status(&record.dto.status))
             {
-                return Ok(());
+                return Ok(None);
             }
             return Err(error.into());
         }
     };
     if claimed.dto.status != "running" {
-        return Ok(());
+        return Ok(None);
     }
     let started_at = Instant::now();
     let root_label = claimed.dto.root_path.clone();
@@ -1187,15 +1193,14 @@ fn run_scan_run<R: Runtime>(
                 false,
                 false,
             )?;
-            emit_terminal_events(
+            return Ok(emit_terminal_events(
                 app,
                 db,
                 &finalization,
                 skipped.load(Ordering::Acquire),
                 started_at,
                 legacy,
-            );
-            return Ok(());
+            ));
         }
         Err(error) => return Err(error),
     };
@@ -1238,15 +1243,14 @@ fn run_scan_run<R: Runtime>(
             false,
             false,
         )?;
-        emit_terminal_events(
+        return Ok(emit_terminal_events(
             app,
             db,
             &finalization,
             skipped.load(Ordering::Acquire),
             started_at,
             legacy,
-        );
-        return Ok(());
+        ));
     }
 
     let path_filter = ManagedPathFilter::new(&root);
@@ -1371,15 +1375,14 @@ fn run_scan_run<R: Runtime>(
             false,
             false,
         )?;
-        emit_terminal_events(
+        return Ok(emit_terminal_events(
             app,
             db,
             &finalization,
             skipped.load(Ordering::Acquire),
             started_at,
             legacy,
-        );
-        return Ok(());
+        ));
     }
     cursor.update(&latest);
 
@@ -1393,15 +1396,14 @@ fn run_scan_run<R: Runtime>(
             false,
             false,
         )?;
-        emit_terminal_events(
+        return Ok(emit_terminal_events(
             app,
             db,
             &finalization,
             skipped.load(Ordering::Acquire),
             started_at,
             legacy,
-        );
-        return Ok(());
+        ));
     }
 
     let stale_gate_enabled = should_run_stale_cleanup(is_scan_cancelled(&cancel_flag));
@@ -1484,7 +1486,7 @@ fn run_scan_run<R: Runtime>(
         stale_gate_enabled,
         rule_recovery_succeeded,
     )?;
-    emit_terminal_events(
+    let summary = emit_terminal_events(
         app,
         db,
         &finalization,
@@ -1504,7 +1506,7 @@ fn run_scan_run<R: Runtime>(
             eprintln!("Dedupe dispatch recovery after scan deferred: {error}");
         }
     }
-    Ok(())
+    Ok(summary)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1668,7 +1670,7 @@ fn abort_scan_run<R: Runtime>(
     db: &Database,
     run_id: &str,
     error: ScanError,
-) -> Result<(), ScanError> {
+) -> Result<Option<ScanSummary>, ScanError> {
     let finalization = finish_scan_run(
         db,
         run_id,
@@ -1740,7 +1742,7 @@ fn emit_terminal_events<R: Runtime>(
     skipped: u64,
     started_at: Instant,
     legacy: Option<&LegacyScanContext>,
-) {
+) -> Option<ScanSummary> {
     emit_managed_event_with_session_best_effort(app, &finalization.run, &finalization.session);
     crate::watcher::emit_watcher_reconciliation_status(
         app,
@@ -1748,21 +1750,19 @@ fn emit_terminal_events<R: Runtime>(
         &finalization.run.dto.scan_root_id,
         None,
     );
-    let Some(legacy) = legacy else {
-        return;
-    };
+    let legacy = legacy?;
     let summary =
         progress_payload_from_record(&finalization.run, &legacy.job_kind, skipped, started_at);
     match finalization.run.dto.status.as_str() {
         "cancelled" => {
-            app.emit(SCAN_CANCELED_EVENT, summary).ok();
+            app.emit(SCAN_CANCELED_EVENT, &summary).ok();
         }
         // `requires_reconciliation` means the scan ran to the end and persisted what it
         // observed; the index may be incomplete, which is a health signal rather than a
         // scan failure.  The legacy protocol has no health channel, so it reports
         // completion and surfaces the shortfall through the summary's error counters.
         "completed" | "completed_with_warnings" | "requires_reconciliation" => {
-            app.emit(SCAN_COMPLETE_EVENT, summary).ok();
+            app.emit(SCAN_COMPLETE_EVENT, &summary).ok();
         }
         _ => {
             if let Some(message) = finalization.run.dto.error_message.as_deref() {
@@ -1780,7 +1780,7 @@ fn emit_terminal_events<R: Runtime>(
             }
         }
     }
-    let _ = db;
+    Some(summary)
 }
 
 fn emit_legacy_started<R: Runtime>(
@@ -1951,31 +1951,30 @@ fn progress_payload_from_record(
 fn legacy_summary_or_error(
     run: &ScanRunDto,
     job_kind: &str,
-    skipped: u64,
-    started_at: Instant,
+    live_summary: Option<ScanSummary>,
 ) -> Result<ScanSummary, String> {
-    let summary = ScanProgressPayload {
+    if !matches!(
+        run.status.as_str(),
+        "completed" | "completed_with_warnings" | "cancelled" | "requires_reconciliation"
+    ) {
+        return Err(run
+            .error_message
+            .clone()
+            .unwrap_or_else(|| format!("Scan ended in {}.", run.status)));
+    }
+    // Only a live worker has the terminal event's counters. Replays and jobs
+    // cancelled before claim retain the legacy numeric defaults for unavailable fields.
+    Ok(live_summary.unwrap_or_else(|| ScanProgressPayload {
         job_id: run.id.clone(),
         job_kind: job_kind.to_string(),
         root: run.root_path.clone(),
         scanned: (run.scanned_files + run.scanned_directories).max(0) as u64,
         files: run.scanned_files.max(0) as u64,
         directories: run.scanned_directories.max(0) as u64,
-        skipped,
+        skipped: 0,
         errors: run.errors_count.max(0) as u64,
-        elapsed_ms: started_at.elapsed().as_millis(),
-    };
-    if matches!(
-        run.status.as_str(),
-        "completed" | "completed_with_warnings" | "cancelled" | "requires_reconciliation"
-    ) {
-        Ok(summary)
-    } else {
-        Err(run
-            .error_message
-            .clone()
-            .unwrap_or_else(|| format!("Scan ended in {}.", run.status)))
-    }
+        elapsed_ms: 0,
+    }))
 }
 
 fn scanned_entry_to_insert_request(entry: &ScannedEntry) -> InsertFileRequest {
@@ -2036,6 +2035,7 @@ fn scan_error_input_for_root(error: &ScanError, root: &str) -> ScanErrorInput {
         path: Some(root.to_string()),
         error_code: match error {
             ScanError::MissingRoot(_) => "root_missing",
+            ScanError::RootPermission(_) => "root_permission",
             ScanError::InvalidRoot(_) => "root_invalid",
             _ => "root_unavailable",
         }
@@ -2065,6 +2065,14 @@ fn scan_error_input_for_error(error: &ScanError) -> ScanErrorInput {
     }
 }
 
+fn root_metadata_error(root: &Path, error: std::io::Error) -> ScanError {
+    match error.kind() {
+        std::io::ErrorKind::NotFound => ScanError::MissingRoot(normalize_path(root)),
+        std::io::ErrorKind::PermissionDenied => ScanError::RootPermission(normalize_path(root)),
+        _ => ScanError::InvalidRoot(normalize_path(root)),
+    }
+}
+
 fn validate_root(root: &Path) -> Result<(), ScanError> {
     if ManagedPathFilter::new(root).excludes(root, root.is_dir()) {
         return Err(ScanError::InvalidRoot(format!(
@@ -2072,14 +2080,11 @@ fn validate_root(root: &Path) -> Result<(), ScanError> {
             normalize_path(root)
         )));
     }
-    let metadata = std::fs::symlink_metadata(root);
-    if matches!(&metadata, Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
-        return Err(ScanError::MissingRoot(normalize_path(root)));
-    }
-    if !metadata.is_ok_and(|metadata| {
-        (metadata.is_dir() || metadata.is_file())
-            && managed_entry(root, &metadata) == ManagedEntry::Allowed
-    }) {
+    let metadata =
+        std::fs::symlink_metadata(root).map_err(|error| root_metadata_error(root, error))?;
+    if !(metadata.is_dir() || metadata.is_file())
+        || managed_entry(root, &metadata) != ManagedEntry::Allowed
+    {
         return Err(ScanError::InvalidRoot(normalize_path(root)));
     }
     Ok(())
@@ -2095,7 +2100,7 @@ fn modified_unix_seconds(metadata: &std::fs::Metadata) -> i64 {
 }
 
 fn normalize_path(path: &Path) -> String {
-    path.to_string_lossy().replace('\\', "/")
+    crate::path_identity::normalize_path(path)
 }
 
 fn is_scan_cancelled(cancel_flag: &AtomicBool) -> bool {
@@ -2310,12 +2315,14 @@ mod tests {
                 && point == ManagedScanWriteTestPoint::TransactionAcquired
             {
                 let _ = hook_events.send(("contender_transaction_acquired", run_id.to_string()));
-            } else if point == ManagedScanWriteTestPoint::BeforeTransaction
+            } else if point == ManagedScanWriteTestPoint::BeforeCheckout
                 && filler_ids_for_hook
                     .iter()
                     .any(|filler_run_id| filler_run_id.as_str() == run_id)
             {
-                let _ = hook_events.send(("filler_before_begin", run_id.to_string()));
+                // Fill scheduler leases only. Holding every pooled connection here
+                // prevents replacement admission before the writer race starts.
+                let _ = hook_events.send(("filler_before_checkout", run_id.to_string()));
                 let release_rx = filler_receivers_for_hook
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -2414,7 +2421,7 @@ mod tests {
             let filler_before = events_rx
                 .recv_timeout(Duration::from_secs(10))
                 .expect("capacity-filling scan reaches its deterministic pre-transaction barrier");
-            assert_eq!(filler_before, ("filler_before_begin", run_id.clone()));
+            assert_eq!(filler_before, ("filler_before_checkout", run_id.clone()));
             fillers.push(filler);
         }
 
@@ -3074,6 +3081,110 @@ mod tests {
             page_size: 200,
             cursor: None,
         }
+    }
+
+    #[test]
+    fn root_metadata_errors_preserve_permission_missing_and_invalid_diagnostics() {
+        use std::io::ErrorKind;
+
+        let db = test_db("root-metadata-errors");
+        for (kind, code, health) in [
+            (
+                ErrorKind::PermissionDenied,
+                "root_permission",
+                "permission_required",
+            ),
+            (ErrorKind::NotFound, "root_missing", "missing"),
+            (
+                ErrorKind::InvalidInput,
+                "root_invalid",
+                "reconciliation_required",
+            ),
+        ] {
+            let root = format!("/tmp/zen-canvas-root-{}", new_job_id("root"));
+            let error = root_metadata_error(Path::new(&root), kind.into());
+            let input = scan_error_input_for_root(&error, &root);
+            assert_eq!(input.error_code, code);
+            assert!(input.affects_coverage);
+            let admission = db
+                .admit_managed_scan(&ScanAdmissionOptions {
+                    request: ManagedScanRequest {
+                        roots: vec![root],
+                        request_key: None,
+                        dedupe: false,
+                    },
+                    run_id_override: None,
+                })
+                .unwrap();
+            let run = db.claim_queued_scan_run(&admission.runs[0].id).unwrap();
+            let result = finish_scan_run(
+                &db,
+                &run.dto.id,
+                "failed",
+                Some(&input.error_code),
+                Some(&input.error_message),
+                false,
+                false,
+            )
+            .unwrap();
+            assert_eq!(result.run.dto.status, "failed");
+            assert_eq!(result.run.dto.error_code.as_deref(), Some(code));
+            let root = db
+                .get_scan_root_health(Some(&run.dto.scan_root_id), None)
+                .unwrap();
+            assert_eq!(root.health_status, health);
+            assert_eq!(root.last_error_code.as_deref(), Some(code));
+            assert!(root.needs_reconciliation);
+        }
+    }
+
+    #[cfg(feature = "performance-test-tauri")]
+    #[test]
+    fn legacy_scan_command_returns_the_live_terminal_event_summary() {
+        use tauri::{Listener, Manager};
+
+        let fixture = Issue375Fixture::new();
+        let root = fixture.0.join("library");
+        fixture.write(&root, "visible.txt", b"visible");
+        fixture.write(&root, "node_modules/pkg/ignored.txt", b"ignored");
+        let app = tauri::test::mock_app();
+        app.manage(Database::open(fixture.0.join("scan.sqlite3")).unwrap());
+        app.manage(ScanJobManager::default());
+        app.manage(DedupeJobManager::default());
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.listen(SCAN_COMPLETE_EVENT, move |event| {
+            tx.send(event.payload().to_owned()).unwrap();
+        });
+        let job_id = new_job_id("scan-foreground");
+        let scan = || {
+            tauri::async_runtime::block_on(scan_directory(
+                app.handle().clone(),
+                window.clone(),
+                app.state(),
+                app.state(),
+                app.state(),
+                root.to_string_lossy().into_owned(),
+                false,
+                job_id.clone(),
+                "foreground".to_string(),
+                Some(false),
+            ))
+            .unwrap()
+        };
+        let summary = scan();
+        let event: serde_json::Value =
+            serde_json::from_str(&rx.recv_timeout(Duration::from_secs(2)).unwrap()).unwrap();
+        assert_eq!(summary.files, 1);
+        assert!(summary.skipped > 0);
+        assert_eq!(serde_json::to_value(&summary).unwrap(), event);
+        let replay = scan();
+        assert_eq!(replay.job_id, summary.job_id);
+        assert_eq!(replay.files, summary.files);
+        assert_eq!((replay.skipped, replay.elapsed_ms), (0, 0));
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]

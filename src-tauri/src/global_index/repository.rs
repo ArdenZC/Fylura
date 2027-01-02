@@ -1536,7 +1536,12 @@ impl Database {
         let mut conn = self.conn()?;
         timing.connection_acquisition = connection_started.elapsed();
         let started = Instant::now();
-        continue_fts_bulk_build(&mut conn, &owner.volume_id, Some(owner), &mut timing)?;
+        continue_fts_bulk_build_with_cancellation(
+            &mut conn,
+            FtsWriter::Producer(owner),
+            &mut timing,
+            &|| false,
+        )?;
         timing.fts_bulk_build = started.elapsed();
         timing.sqlite_transaction = timing.fts_bulk_build;
         Ok(timing)
@@ -2049,8 +2054,7 @@ impl Database {
                 let fts_started = Instant::now();
                 continue_fts_bulk_build_with_cancellation(
                     &mut conn,
-                    volume_id,
-                    Some(owner),
+                    FtsWriter::Producer(owner),
                     &mut timing,
                     &|| cancellation.is_cancelled(),
                 )?;
@@ -2206,13 +2210,47 @@ impl Database {
             if is_cancelled() {
                 return Ok(());
             }
+            let Some(volume) = self.get_global_volume(&volume_id)? else {
+                continue;
+            };
+            let Some(snapshot) = ({
+                let conn = self.conn()?;
+                query_global_index_operation_claim_snapshot(&conn, &volume)?
+            }) else {
+                continue;
+            };
+            // Do process checks without a pooled connection or writer lock.
+            // Background FTS repair cannot claim service admission or infer
+            // that an unknown service operation is stopped.
+            let local = snapshot.owner_id.as_ref().is_some_and(|id| {
+                LOCAL_GLOBAL_INDEX_OPERATIONS
+                    .get_or_init(|| Mutex::new(HashSet::new()))
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .contains(id)
+            });
+            let (pid, started_at) = if snapshot.owner_id.is_some() {
+                current_process_identity()?
+            } else {
+                (0, 0)
+            };
+            if !global_index_operation_snapshot_allows_claim(
+                &snapshot,
+                pid,
+                started_at,
+                local,
+                SourceOperationRoute::Coordinator,
+                &mut process_instance_is_alive,
+                |_| false,
+            ) {
+                continue;
+            }
             let mut conn = self.conn()?;
             let mut timing = GlobalIndexBatchTiming::default();
             let started = Instant::now();
             match continue_fts_bulk_build_with_cancellation(
                 &mut conn,
-                &volume_id,
-                None,
+                FtsWriter::Recovery(&volume, &snapshot),
                 &mut timing,
                 &is_cancelled,
             ) {
@@ -3734,8 +3772,7 @@ fn begin_initial_global_source_fts_bulk_build(
         let fts_started = Instant::now();
         continue_fts_bulk_build_with_cancellation(
             conn,
-            &owner.volume_id,
-            Some(owner),
+            FtsWriter::Producer(owner),
             timing,
             is_cancelled,
         )?;
@@ -3832,19 +3869,14 @@ fn persist_initial_fts_batch_tx(
     Ok(())
 }
 
-fn continue_fts_bulk_build(
-    conn: &mut Connection,
-    volume_id: &str,
-    owner: Option<&SourceOperationOwner>,
-    timing: &mut GlobalIndexBatchTiming,
-) -> Result<(), DbError> {
-    continue_fts_bulk_build_with_cancellation(conn, volume_id, owner, timing, &|| false)
+enum FtsWriter<'a> {
+    Producer(&'a SourceOperationOwner),
+    Recovery(&'a GlobalVolume, &'a GlobalIndexOperationClaimSnapshot),
 }
 
 fn continue_fts_bulk_build_with_cancellation(
     conn: &mut Connection,
-    volume_id: &str,
-    owner: Option<&SourceOperationOwner>,
+    writer: FtsWriter<'_>,
     timing: &mut GlobalIndexBatchTiming,
     is_cancelled: &dyn Fn() -> bool,
 ) -> Result<(), DbError> {
@@ -3859,24 +3891,22 @@ fn continue_fts_bulk_build_with_cancellation(
             return Ok(());
         }
         let writer_lock_started = Instant::now();
-        if let Some(owner) = owner {
-            ensure_source_operation_owner_tx(&transaction, owner)?;
-        } else {
-            let authorized: bool = transaction.query_row(
-                "SELECT EXISTS(
-                    SELECT 1 FROM global_volumes
-                    WHERE id=?1 AND enabled=1
-                      AND (platform!='windows' OR scope_authorization_state='authorized')
-                )",
-                [volume_id],
-                |row| row.get(0),
-            )?;
-            if !authorized {
-                return Err(DbError::Validation(
-                    "global_index_fts_recovery_source_not_authorized".into(),
-                ));
+        let volume_id = match writer {
+            FtsWriter::Producer(owner) => {
+                ensure_source_operation_owner_tx(&transaction, owner)?;
+                owner.volume_id.as_str()
             }
-        }
+            FtsWriter::Recovery(volume, expected) => {
+                if query_global_index_operation_claim_snapshot(&transaction, volume)?.as_ref()
+                    != Some(expected)
+                {
+                    return Err(DbError::Validation(
+                        "global_index_fts_recovery_owner_changed".into(),
+                    ));
+                }
+                volume.id.as_str()
+            }
+        };
         let (is_building, cursor): (bool, i64) = transaction.query_row(
             "SELECT fts_bulk_build, fts_bulk_cursor
              FROM global_volumes WHERE id=?1",

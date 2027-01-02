@@ -370,7 +370,7 @@ describe("File Library manual management workflow", () => {
       isDirectory: index === 0, status: "available" as const,
     }));
     vi.mocked(api.basketPage).mockImplementation(async ({ offset, limit }) => ({
-      entries: entries.slice(offset, offset + limit), total: entries.length,
+      entries: entries.slice(offset, offset + limit), total: entries.length, membershipRevision: "membership",
     }));
     const compare = vi.spyOn(fileWorkspaceApi, "compareBasket").mockReturnValue(new Promise(() => {}));
     useFileManagementStore.setState({ basketOpen: true });
@@ -389,6 +389,27 @@ describe("File Library manual management workflow", () => {
     expect(api.basketRemove).not.toHaveBeenCalled();
   });
 
+  it.each(["membership", "entry", "pane"])("rejects an equal-count basket change to %s before dispatch", async (change) => {
+    useFileManagementStore.setState({basket: basketEntries, basketTotal: 2, basketOpen: true});
+    let changed = false;
+    vi.mocked(api.basketPage).mockImplementation(async ({offset, limit}) => {
+      const entries = changed && change === "entry" ? [{ ...basketEntries[0]!, id: "replacement" }, basketEntries[1]!] : basketEntries;
+      return { entries: entries.slice(offset, offset + limit), total: 2, membershipRevision: changed && change === "membership" ? "new" : "initial" };
+    });
+    await render();
+    const page = vi.mocked(api.basketPage).getMockImplementation()!;
+    vi.mocked(api.basketPage).mockImplementationOnce(async (request) => {
+      const result = await page(request);
+      changed = true;
+      if (change === "pane") useFileManagementStore.setState({ activePaneId: "other" });
+      return result;
+    });
+    await click(t("fmMoveBasket"));
+    await settle();
+    expect(changed).toBe(true);
+    expect(api.basketCapture).not.toHaveBeenCalled();
+    expect(api.executeTransfer).not.toHaveBeenCalled();
+  });
   it("moves a persistent basket larger than 1,000 entries in bounded batches", async () => {
     const entries: PersistentBasketEntry[] = Array.from({ length: 1001 }, (_, index) => ({
       id: `basket-${index}`, name: `file-${index}.txt`, path: `C:/Source/file-${index}.txt`,
@@ -397,7 +418,7 @@ describe("File Library manual management workflow", () => {
     const byId = new Map<string, TransferTicket>();
     entries.forEach((entry) => byId.set(entry.id, { id: `ticket-${entry.id}`, name: entry.name, path: entry.path, isDirectory: false }));
     useFileManagementStore.setState({ basketOpen: true, basketTotal: entries.length, basket: entries.slice(0, 40) });
-    vi.mocked(api.basketPage).mockImplementation(async ({ offset, limit }) => ({ entries: entries.slice(offset, offset + limit), total: entries.length }));
+    vi.mocked(api.basketPage).mockImplementation(async ({ offset, limit }) => ({ entries: entries.slice(offset, offset + limit), total: entries.length, membershipRevision: "membership" }));
     vi.mocked(api.basketCapture).mockImplementation(async ({ entryIds }) => entryIds.map((id) => byId.get(id)!));
     let batchTickets: TransferTicket[] = [];
     vi.mocked(api.previewTransfer).mockImplementation(async (request) => {
@@ -735,6 +756,31 @@ describe("File Library manual management workflow", () => {
     expect(button(t("fmHistory"))).toBeTruthy();
     expect([...document.querySelectorAll("button")].some((item) => item.textContent?.trim() === t("fmRetrySafe"))).toBe(false);
   });
+  it.each([
+    ["C:/Source/One.txt", "C:/Source/one.txt"],
+    ["/data/a\\b/one.txt", "/data/a/b/one.txt"]
+  ])("attributes Move outcomes to the exact source ticket for %s", async (first, second) => {
+    const pair = tickets.map((ticket, i) => {
+      const path = i ? second : first;
+      return { ...ticket, name: path.slice(path.lastIndexOf("/") + 1), path };
+    });
+    const preview = plan();
+    preview.rows.forEach((row, i) => {
+      row.preview!.source_path = pair[i]!.path;
+      row.preview!.old_name = pair[i]!.name;
+      row.preview!.operation_type = "move";
+    });
+    const logs = result(["success", "failed"]).map((log, i) => ({
+      ...log, source_path: pair[i]!.path, path_before: pair[i]!.path, old_name: pair[i]!.name, name_before: pair[i]!.name
+    }));
+    useFileManagementStore.setState({ clipboard: { action: "move", tickets: pair } });
+    vi.mocked(api.previewTransfer).mockResolvedValueOnce(preview);
+    vi.mocked(api.executeTransfer).mockResolvedValueOnce({ batch_id: "batch", logs });
+    await render(); await click(t("fmPaste"));
+    expect(useFileManagementStore.getState().clipboard?.tickets).toEqual([pair[1]]);
+    expect(useFileManagementStore.getState().statuses.one).toBe(t("fmSucceeded"));
+    expect(useFileManagementStore.getState().statuses.two).toContain("source_locked");
+  });
   it("keeps a folder partially moved with skipped children out of the failed state", async () => {
     const logs = result(["success", "skipped"]).map((item) => ({
       ...item, source_path: `${folderTicket.path}/${item.old_name}`, path_before: `${folderTicket.path}/${item.old_name}`
@@ -752,7 +798,7 @@ describe("File Library manual management workflow", () => {
     ["manual_review", "fmTaskNeedsReview"],
   ] as const)("shows an honest batch outcome when a Move partly returns %s", async (remaining, label) => {
     const logs = result(["success", remaining]);
-    vi.mocked(api.basketPage).mockResolvedValue({ entries: basketEntries, total: 2 });
+    vi.mocked(api.basketPage).mockResolvedValue({ entries: basketEntries, total: 2, membershipRevision: "membership" });
     useFileManagementStore.setState({ clipboard: { action: "move", tickets }, basket: basketEntries, basketTotal: 2 });
     vi.mocked(api.executeTransfer).mockResolvedValueOnce({ batch_id: "batch", logs });
     await render(); await click(t("fmPaste"));
@@ -783,7 +829,7 @@ describe("File Library manual management workflow", () => {
   });
 
   it.each(["failed", "skipped"])("keeps %s cut/basket references after partial success and requests normal cancellation", async (remainingStatus) => {
-    vi.mocked(api.basketPage).mockResolvedValue({ entries: basketEntries, total: 2 });
+    vi.mocked(api.basketPage).mockResolvedValue({ entries: basketEntries, total: 2, membershipRevision: "membership" });
     useFileManagementStore.setState({basket:basketEntries,basketTotal:2,clipboard:{action:"move",tickets},basketOpen:true});
     let resolve!: (value: any) => void;vi.mocked(api.executeTransfer).mockImplementation(() => new Promise((r)=>{resolve=r;}));
     await render();await click(`${t("fmPaste")} (2)`); await settle();
@@ -807,7 +853,7 @@ describe("File Library manual management workflow", () => {
     expect(document.querySelector(".fm-notice")?.textContent).toContain(t("fmFinished"));
   });
   it("reports stale sources nonmodally and keeps the persistent basket tickets", async()=>{
-    vi.mocked(api.basketPage).mockResolvedValue({ entries: basketEntries, total: 2 });
+    vi.mocked(api.basketPage).mockResolvedValue({ entries: basketEntries, total: 2, membershipRevision: "membership" });
     useFileManagementStore.setState({basket:basketEntries,basketTotal:2,basketOpen:true});
     vi.mocked(api.basketCapture).mockResolvedValueOnce(tickets);
     const conflict=plan();conflict.rows[0]={ticketId:"one",preview:null,error:"transfer_source_changed",skipped:false};
@@ -826,7 +872,7 @@ describe("File Library manual management workflow", () => {
     expect(api.executeTransfer).not.toHaveBeenCalled();
   });
   it("keeps auxiliary controls on demand and restores focus without clearing selection", async () => {
-    vi.mocked(api.basketPage).mockResolvedValue({ entries: basketEntries, total: 2 });
+    vi.mocked(api.basketPage).mockResolvedValue({ entries: basketEntries, total: 2, membershipRevision: "membership" });
     await render();
     expect(document.querySelector("#fm-auxiliary-panel")).toBeNull();
     button(t("fmMore")).focus();
@@ -847,7 +893,7 @@ describe("File Library manual management workflow", () => {
   });
 
   it("persists basket membership and uses fresh identity tickets without clearing after transfer", async () => {
-    vi.mocked(api.basketPage).mockResolvedValue({ entries: basketEntries, total: 2 });
+    vi.mocked(api.basketPage).mockResolvedValue({ entries: basketEntries, total: 2, membershipRevision: "membership" });
     await render();
     await click(t("fmMore"));
     await click(t("fmAddBasket"));

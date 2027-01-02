@@ -1,4 +1,5 @@
 import type { OperationLog, OperationPreview } from "../../types/domain";
+import { historyTime } from "../../views/history/historyModel";
 import { validateOrganizeFileName, validateOrganizeFileNameForOriginal } from "../../views/organize/organizeModel";
 
 export type PreviewExecutionIntent =
@@ -143,13 +144,26 @@ export function operationConfirmationTone(previews: readonly OperationPreview[])
   return "default";
 }
 
+export function distinctPreviews(previews: OperationPreview[], seen = new Set<string>()) {
+  return previews.filter(({ id }) => {
+    if (seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
+}
+
 export function mergeOperationLogs(persisted: OperationLog[], current: OperationLog[]): OperationLog[] {
   const seen = new Set<string>();
   const merged: OperationLog[] = [];
+  const authoritative = new Map(persisted.map((log) => [log.id, log]));
   for (const log of [...current, ...persisted]) {
     if (seen.has(log.id)) continue;
     seen.add(log.id);
-    merged.push(log);
+    merged.push(authoritative.get(log.id) ?? log);
   }
+  if (merged.length <= MAX_OPERATION_LOGS) return merged;
+  // A full session cache must still admit newer journal entries. Stable sorting
+  // keeps session order for equal timestamps, including rows in one batch.
+  merged.sort((a, b) => historyTime(b.created_at) - historyTime(a.created_at));
   return merged.slice(0, MAX_OPERATION_LOGS);
 }

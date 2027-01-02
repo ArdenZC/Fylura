@@ -366,6 +366,47 @@ fn tree_sync_shared_budget_resumes_once_and_never_authorizes_partial_results() {
     };
     let dispose = || handle(&rt, Request::Dispose { id: id.clone() }).unwrap();
 
+    // The old observed-minus-remaining counter fell from 3 to 1 here
+    // even though the continuation discovered a name and hashed a file.
+    let partial = start(PageBudget {
+        max_observations: 3,
+        ..PageBudget::new()
+    })
+    .unwrap();
+    assert_eq!(partial["phase"], "enumerating");
+    assert_eq!(partial["observed"], 3);
+    assert_eq!(partial["verified"], 0);
+    let (_, scan) = rt
+        .inner
+        .transfers
+        .lock()
+        .unwrap()
+        .tree
+        .pending
+        .take()
+        .unwrap();
+    let page = run_page(
+        &rt,
+        scan.cancel.clone(),
+        Ok(*scan),
+        PageBudget {
+            remaining: 4,
+            ..PageBudget::new()
+        },
+    )
+    .unwrap();
+    assert_eq!(page["phase"], "hashing");
+    assert_eq!(page["observed"], 4);
+    assert_eq!(page["verified"], 1);
+    assert_eq!(page["verifiedBytes"], 4);
+    assert!(page.get("items").is_none());
+    assert!(resume(partial["cursor"].as_str().unwrap().to_owned()).is_err());
+    assert_eq!(
+        resume(page["cursor"].as_str().unwrap().to_owned()).unwrap()["visible"],
+        serde_json::json!([2, 2])
+    );
+    dispose();
+
     let cursor = pause();
     assert!(resume("wrong".into()).is_err());
     let complete = resume(cursor.clone()).unwrap();

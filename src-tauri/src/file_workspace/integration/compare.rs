@@ -20,7 +20,14 @@ use std::{
 
 // Registration happens before spawn_blocking, so queued reads are cancellable too.
 // The guard owns one slot through completion, cancellation or panic.
-static ACTIVE: Mutex<Vec<(String, Arc<AtomicBool>)>> = Mutex::new(Vec::new());
+struct Comparisons {
+    running: Vec<(String, Arc<AtomicBool>)>,
+    cancelled: crate::file_ops::CancelledOwners,
+}
+static ACTIVE: Mutex<Comparisons> = Mutex::new(Comparisons {
+    running: Vec::new(),
+    cancelled: crate::file_ops::CancelledOwners::new(),
+});
 pub(super) struct Comparison {
     id: String,
     cancelled: Arc<AtomicBool>,
@@ -31,17 +38,21 @@ impl Comparison {
             return None;
         }
         let mut active = ACTIVE.lock().ok()?;
-        if active.len() >= 2 || active.iter().any(|(key, _)| key == &id) {
+        if active.cancelled.contains(&id)
+            || active.running.len() >= 2
+            || active.running.iter().any(|(key, _)| key == &id)
+        {
             return None;
         }
         let cancelled = Arc::new(AtomicBool::new(false));
-        active.push((id.clone(), cancelled.clone()));
+        active.running.push((id.clone(), cancelled.clone()));
         Some(Self { id, cancelled })
     }
 
     pub(super) fn cancel(id: &str) {
-        if let Ok(active) = ACTIVE.lock() {
-            if let Some((_, flag)) = active.iter().find(|(key, _)| key == id) {
+        if let Ok(mut active) = ACTIVE.lock() {
+            active.cancelled.record(id);
+            if let Some((_, flag)) = active.running.iter().find(|(key, _)| key == id) {
                 flag.store(true, Ordering::Release);
             }
         }
@@ -54,7 +65,7 @@ impl Comparison {
 impl Drop for Comparison {
     fn drop(&mut self) {
         if let Ok(mut active) = ACTIVE.lock() {
-            active.retain(|(id, _)| id != &self.id);
+            active.running.retain(|(id, _)| id != &self.id);
         }
     }
 }
@@ -249,4 +260,10 @@ impl FileWorkspaceRuntime {
         }
         Some(same)
     }
+}
+
+#[test]
+fn comparison_cancel_before_admission_cannot_be_lost() {
+    Comparison::cancel("compare-before-admit");
+    assert!(Comparison::start("compare-before-admit".into()).is_none());
 }

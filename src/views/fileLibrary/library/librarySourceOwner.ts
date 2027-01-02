@@ -92,6 +92,8 @@ export interface LibrarySourceOwner {
   readonly librarySearch: string;
   readonly debouncedSearchQuery: string;
   readonly scopeReady: boolean;
+  readonly scopeFailed?: boolean;
+  readonly retryScope?: () => void;
   readonly querySpecSignature: string;
   readonly updateFilters: ReturnType<typeof useLibraryQueryController>["updateFilters"];
   readonly clearFilters: ReturnType<typeof useLibraryQueryController>["clearFilters"];

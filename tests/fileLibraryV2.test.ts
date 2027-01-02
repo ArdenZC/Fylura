@@ -6,6 +6,8 @@ import { tauriApi } from "../src/api/tauriApi";
 import { projectAcceptedFileLibraryActivation } from "../src/utils/fileLibraryActivation";
 import {
   defaultFileLibraryQuerySpec,
+  legacyScopeToFileLibraryScope,
+  resolveLegacyLibraryScope,
   selectedLoadedIds,
   useFileLibraryQueryStore,
   useFileLibrarySelectionStore
@@ -51,6 +53,41 @@ function request(overrides: Partial<FileQueryRequestV2> = {}): FileQueryRequestV
 }
 
 describe("Task 05 File Library Query V2 contracts", () => {
+  it("resolves a legacy selection to the exact POSIX root before rule execution", async () => {
+    const listed = vi.spyOn(tauriApi, "listScanRoots").mockResolvedValue([
+      { id: "selected", normalizedPath: "/Volumes/Case" },
+      { id: "other", normalizedPath: "/Volumes/case" },
+      { id: "literal", normalizedPath: "/Volumes/a\\b" },
+      { id: "nested", normalizedPath: "/Volumes/a/b" }
+    ] as Awaited<ReturnType<typeof tauriApi.listScanRoots>>);
+    try {
+      await expect(resolveLegacyLibraryScope({ kind: "roots", roots: ["/Volumes/Case/"] }))
+        .resolves.toEqual({ kind: "roots", scanRootIds: ["selected"] });
+      await expect(resolveLegacyLibraryScope({ kind: "current_scan", roots: ["/Volumes/a\\b"] }))
+        .resolves.toEqual({ kind: "roots", scanRootIds: ["literal"] });
+      await expect(resolveLegacyLibraryScope({ kind: "current_scan", scanSessionId: "active", roots: ["/Volumes/a\\b"] }))
+        .resolves.toEqual({ kind: "current_scan", scanSessionId: "active" });
+      expect(listed).toHaveBeenCalledTimes(2);
+    } finally {
+      listed.mockRestore();
+    }
+  });
+
+  it("keeps drive-relative, filesystem-root and distinct non-ASCII root identities separate", () => {
+    const roots = [
+      { id: "drive", normalizedPath: "C:/" },
+      { id: "root", normalizedPath: "/" },
+      { id: "upper", normalizedPath: "C:/Ä" },
+      { id: "lower", normalizedPath: "C:/ä" },
+      { id: "share", normalizedPath: "//server/share" }
+    ];
+    const ids = (...paths: string[]) => legacyScopeToFileLibraryScope({ kind: "roots", roots: paths }, roots);
+    expect(ids("C:", "")).toEqual({ kind: "roots", scanRootIds: [] });
+    expect(ids("/", "c:\\", "c:\\Ä", "\\\\SERVER\\Share\\")).toEqual({
+      kind: "roots", scanRootIds: ["drive", "root", "share", "upper"]
+    });
+  });
+
   it("keeps query, summary/detail, selection, tags and Saved Views server-authoritative", () => {
     const libraryMode = read("src/views/fileLibrary/library/LibraryMode.tsx");
     const store = read("src/store/useFileLibraryV2Store.ts");
@@ -164,12 +201,13 @@ describe("Task 05 File Library Query V2 contracts", () => {
     expect(first.queryFingerprint).toHaveLength(64);
     expect(first.files[0]).not.toHaveProperty("path");
 
-    if (first.nextCursor) {
-      const second = await mockInvokeCommand<FileQueryResponseV2>("query_file_library_v2", {
-        request: request({ cursor: first.nextCursor })
-      });
-      expect(second.files.map((file) => file.id)).not.toEqual(first.files.map((file) => file.id));
-    }
+    expect(first.nextCursor).toBeTruthy();
+    const second = await mockInvokeCommand<FileQueryResponseV2>("query_file_library_v2", {
+      request: request({ cursor: first.nextCursor })
+    });
+    expect(second.files.length).toBeGreaterThan(0);
+    const firstIds = new Set(first.files.map(file => file.id));
+    expect(second.files.every(file => !firstIds.has(file.id))).toBe(true);
 
     const tagName = `Task 05 ${Date.now()}`;
     const tag = await mockInvokeCommand<UserTag>("create_user_tag", {

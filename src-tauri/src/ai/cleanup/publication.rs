@@ -154,22 +154,71 @@ pub(super) fn analyze_cleanup_candidates_with_provider(
             batch_size: Some(batch_candidates.len()),
             ..Default::default()
         };
+        // Each batch and invalid-JSON retry is a distinct disclosure. Never
+        // reuse the earlier consent or send a replaced candidate in a retry.
+        let check_batch = || -> Result<(), String> {
+            let stale = revalidate_cleanup_ai_request(
+                db,
+                &run,
+                batch,
+                expected_revisions,
+                settings_revision,
+            )?;
+            if !stale.is_empty() {
+                return Err("Cleanup AI candidates changed before dispatch.".into());
+            }
+            Ok(())
+        };
+        // Each HTTP submission (including a provider-level retry) crosses
+        // this boundary. Never hold the DB while awaiting the response.
+        let dispatch = |submit: &mut dyn FnMut()| {
+            let Ok(mut conn) = db.conn() else {
+                return false;
+            };
+            let Ok(tx) = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            else {
+                return false;
+            };
+            if !crate::ai::settings::ai_settings_revision_on(&tx)
+                .is_ok_and(|revision| revision == settings_revision)
+            {
+                return false;
+            }
+            for snapshot in batch {
+                let pre = &snapshot.precondition;
+                let current=tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM analysis_findings f
+                       JOIN analysis_runs r ON r.id=f.run_id
+                       JOIN analysis_run_detectors d ON d.run_id=r.id AND d.detector_id=f.detector_id AND d.detector_version=f.detector_version
+                       WHERE f.id=?1 AND f.revision=?2 AND r.id=?3 AND r.revision=?4 AND f.status='active' AND d.revision=?5 AND d.status=?6)",
+                    rusqlite::params![pre.finding_id,pre.expected_revision,run.id,run.revision,pre.detector_revision,pre.detector_status],|r|r.get::<_,bool>(0));
+                if !matches!(current, Ok(true)) {
+                    return false;
+                }
+            }
+            submit();
+            true
+        };
+        check_batch()?;
         let content = call_ai_cleanup_provider(
             provider,
             settings,
             &batch_candidates,
             false,
             trace_context.clone(),
+            &dispatch,
         )?;
         let outputs = match parse_ai_cleanup_analysis_response(&content) {
             Ok(outputs) => outputs,
             Err(_) => {
+                check_batch()?;
                 let retry_content = call_ai_cleanup_provider(
                     provider,
                     settings,
                     &batch_candidates,
                     true,
                     trace_context,
+                    &dispatch,
                 )?;
                 parse_ai_cleanup_analysis_response(&retry_content).map_err(|error| {
                     format!(
@@ -474,11 +523,13 @@ pub(super) fn cleanup_ai_coverage(
     }
     for id in requested_ids {
         match outputs_by_id.remove(id).unwrap_or_default().as_slice() {
-            [output] => {
+            // Count duplicates before dropping empty answers, so a second
+            // response cannot make an ambiguous candidate look unique.
+            [output] if output.has_assessment() => {
                 coverage.counts.returned += 1;
                 coverage.unique_outputs.insert(id.clone(), output.clone());
             }
-            [] => coverage.counts.omitted += 1,
+            [] | [_] => coverage.counts.omitted += 1,
             _ => coverage.counts.duplicated += 1,
         }
     }

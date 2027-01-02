@@ -195,3 +195,100 @@ fn epub_resolves_encoded_chinese_before_truncating_the_display() {
     assert_eq!(data[0]["images"]["%E5%9B%BE.jpg"][0], "asset");
     assert!(data[0]["html"].as_str().unwrap().len() <= MAX_TEXT);
 }
+
+#[test]
+fn epub_omitted_image_reference_marks_partial_without_opening_an_extra_asset() {
+    for (extra, omitted) in [("", false), ("one", false), ("two", true)] {
+        let mut images = r#"<img src="one.jpg"/>"#.repeat(32);
+        if !extra.is_empty() {
+            images.push_str(&format!(r#"<img src="{extra}.jpg"/>"#));
+        }
+        let html = format!("<html><body>{images}</body></html>");
+        let archive = bundle(&[
+            (
+                "META-INF/container.xml",
+                r#"<container><rootfile full-path="book.opf"/></container>"#,
+            ),
+            (
+                "book.opf",
+                r#"<package><manifest>
+             <item id="ch" href="text.xhtml" media-type="application/xhtml+xml"/>
+             <item id="p1" href="one.jpg" media-type="image/jpeg"/>
+             <item id="p2" href="two.jpg" media-type="image/jpeg"/>
+             </manifest><spine><itemref idref="ch"/></spine></package>"#,
+            ),
+            ("text.xhtml", &html),
+            ("one.jpg", "one"),
+            ("two.jpg", "two"),
+        ]);
+        let mut published = 0;
+        let (out, partial, _) = package("epub", archive, &|| true, &mut |bytes| {
+            assert_eq!(bytes, b"one");
+            published += 1;
+            Some(("asset".into(), "image/jpeg".into()))
+        })
+        .unwrap();
+        let chapters: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(chapters[0]["images"].as_object().unwrap().len(), 1);
+        assert_eq!(published, 1);
+        assert_eq!(partial, omitted, "{extra}");
+    }
+}
+
+fn odt_preview(body: &str) -> Output {
+    let xml = format!("<document-content><body><text>{body}</text></body></document-content>");
+    package(
+        "odt",
+        bundle(&[("content.xml", &xml)]),
+        &|| true,
+        &mut |_| None,
+    )
+    .unwrap()
+}
+
+#[test]
+fn odt_table_limits_distinguish_exact_fit_and_omitted_content() {
+    for (rows, cols, omitted) in [
+        (1, 64, false),
+        (1, 65, true),
+        (512, 1, false),
+        (513, 1, true),
+    ] {
+        let cells = "<table-cell><p>Cell</p></table-cell>".repeat(cols);
+        let body = format!("<table-row>{cells}</table-row>").repeat(rows);
+        let (out, partial, layout) = odt_preview(&format!("<table>{body}</table>"));
+        assert_eq!(out.matches("Cell").count(), rows.min(512) * cols.min(64));
+        assert_eq!(partial, omitted, "{rows} x {cols}");
+        assert_eq!(layout.unwrap().incomplete, omitted);
+    }
+}
+
+#[test]
+fn odf_value_limit_preserves_code_points_and_marks_partial_only_on_overflow() {
+    for (suffix, omitted) in [("A", false), ("中", true)] {
+        let prefix = "文".repeat(65535 / 3);
+        let (out, partial, layout) = odt_preview(&format!("<p>{prefix}{suffix}</p>"));
+        assert!(out.starts_with(&prefix));
+        assert_eq!(out.contains(suffix), !omitted);
+        assert_eq!(partial, omitted, "{suffix}");
+        assert_eq!(layout.unwrap().incomplete, omitted);
+    }
+}
+
+#[test]
+fn odf_clipped_values_only_mark_visible_cells_and_slides_partial() {
+    let long = "a".repeat(65537);
+    for (family, body, clipped) in [
+        ("ods", format!("<spreadsheet><table><table-row><table-cell><p>{long}</p></table-cell></table-row></table></spreadsheet>"), true),
+        ("ods", format!(r#"<spreadsheet><table><table-column visibility="collapse"/><table-row><table-cell><p>{long}</p></table-cell><table-cell value="2"/></table-row></table></spreadsheet>"#), false),
+        ("odp", format!("<presentation><page><frame><p>{long}</p></frame></page></presentation>"), true),
+        ("odt", format!("<text><table><table-row><table-cell><p>{long}</p></table-cell></table-row></table></text>"), true),
+    ] {
+        let xml = format!("<document-content><body>{body}</body></document-content>");
+        let (out, partial, layout) = package(family, bundle(&[("content.xml", &xml)]), &|| true, &mut |_| None).unwrap();
+        assert_eq!(partial, clipped, "{family}");
+        assert_eq!(layout.unwrap().incomplete, clipped);
+        assert_eq!(out.contains(&long[..65536]), clipped);
+        assert!(!out.contains(&long));
+    }
+}

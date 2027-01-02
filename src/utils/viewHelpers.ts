@@ -138,7 +138,7 @@ export function formatPreviewDisplayPath(path: string, t: Translator): string {
 }
 
 export function relativeOrganizeParts(directory: string): string[] {
-  const parts = directory.replace(/\\/g, "/").split("/").filter(Boolean);
+  const parts = (isPosixAbsolutePath(directory) ? directory : directory.replace(/\\/g, "/")).split("/").filter(Boolean);
   const organizeRootIndex = parts.findIndex((part) =>
     ["fylura", "zencanvas"].includes(part.toLowerCase()),
   );
@@ -208,24 +208,59 @@ export function applyPreviewNameOverride(preview: OperationPreview, name?: strin
 }
 
 export function joinPathLike(directory: string, name: string): string {
+  if (isPosixAbsolutePath(directory)) return directory.replace(/\/+$/, "") + "/" + name;
   const separator = directory.includes("\\") ? "\\" : "/";
   return `${directory.replace(/[\\/]+$/, "")}${separator}${name}`;
 }
 
 export function pathDirLike(filePath: string): string {
+  if (isPosixAbsolutePath(filePath)) {
+    const path = filePath.replace(/\/+$/, "");
+    return path.slice(0, Math.max(0, path.lastIndexOf("/"))) || "/";
+  }
   const normalized = filePath.replace(/[\\/]+$/, "");
   const index = Math.max(normalized.lastIndexOf("/"), normalized.lastIndexOf("\\"));
+  if (index === 2 && /^[a-z]:/i.test(normalized)) return normalized.slice(0, 3);
   return index > 0 ? normalized.slice(0, index) : normalized;
 }
 
 export function folderNameLike(folderPath: string): string {
+  if (isPosixAbsolutePath(folderPath)) return folderPath.replace(/\/+$/, "").split("/").at(-1) || "/";
   const normalized = folderPath.replace(/[\\/]+$/, "");
   const index = Math.max(normalized.lastIndexOf("/"), normalized.lastIndexOf("\\"));
   return index >= 0 ? normalized.slice(index + 1) || normalized : normalized;
 }
 
+/** Stored absolute POSIX paths can contain literal backslashes. Two leading
+ * slashes are reserved for UNC and extended Windows paths in these DTOs. */
+export function isPosixAbsolutePath(value: string): boolean {
+  return value.startsWith("/") && !value.startsWith("//");
+}
+
+// Keep the selected path distinct from its display/comparison key. In
+// particular C: is relative and //server/share must retain both separators.
+export function normalizeScanRootPath(path: string) {
+  const raw = path.trim();
+  if (/^(?:\\\\|\/\/)[?.][\\/]/.test(raw)) return raw;
+  const normalized = /^\/(?!\/)/.test(raw) ? raw : raw.replaceAll("\\", "/");
+  if (/^[a-z]:\/+$/i.test(normalized)) return normalized.slice(0, 3);
+  return normalized.replace(/\/+$/, "") || normalized;
+}
+
+// Match scan root IDs with the same component and ASCII case rules as scan.rs.
+// File access still requires backend proof.
+export function scanRootComparisonKey(path: string) {
+  const normalized = normalizeScanRootPath(path);
+  return /^(?:[a-z]:\/|\/\/)/i.test(normalized)
+    ? normalized.replace(/[A-Z]/g, (ch) => ch.toLowerCase())
+    : normalized;
+}
+
 export function normalizePathLike(value: string): string {
-  const normalized = value.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (isPosixAbsolutePath(value)) return value.replace(/\/+$/, "") || "/";
+  const path = value.replace(/\\/g, "/");
+  if (/^[a-z]:\/+$/i.test(path)) return path[0].toLowerCase() + ":/";
+  const normalized = path.replace(/\/+$/, "");
   return isWindowsPathLike(normalized) ? normalized.toLowerCase() : normalized;
 }
 

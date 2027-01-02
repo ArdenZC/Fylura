@@ -290,7 +290,9 @@ pub(super) fn higher_risk_tier(current: &str, requested: &str) -> &'static str {
 }
 
 pub(super) fn normalized_aggregate_path(path: &str) -> String {
-    let normalized = path.replace('\\', "/").trim_end_matches('/').to_string();
+    let normalized = crate::path_identity::normalize_separators(path)
+        .trim_end_matches('/')
+        .to_string();
     #[cfg(windows)]
     {
         normalized.to_ascii_lowercase()

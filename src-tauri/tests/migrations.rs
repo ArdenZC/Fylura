@@ -388,16 +388,18 @@ fn downgrade_current_fixture_to_schema_16(path: &PathBuf) {
     )
     .expect("seed legacy trash item");
 
+    conn.execute_batch(include_str!("support/before_journal_claims.sql"))
+        .expect("remove journal claims and later volume columns from the legacy fixture");
     conn.execute_batch(
         r#"
         ALTER TABLE app_settings DROP COLUMN revision;
         ALTER TABLE operation_logs DROP COLUMN source_size;
         ALTER TABLE operation_logs DROP COLUMN source_modified_ns;
         ALTER TABLE operation_logs DROP COLUMN source_platform_file_id;
-        ALTER TABLE operation_logs DROP COLUMN source_platform_volume_id;
+        ALTER TABLE operation_logs DROP COLUMN source_full_hash;
         ALTER TABLE operation_logs DROP COLUMN source_quick_hash;
         ALTER TABLE operation_logs DROP COLUMN target_platform_file_id;
-        ALTER TABLE operation_logs DROP COLUMN target_platform_volume_id;
+        ALTER TABLE operation_logs DROP COLUMN target_full_hash;
         ALTER TABLE cleanup_trash_items DROP COLUMN source_modified_ns;
         ALTER TABLE cleanup_trash_items DROP COLUMN source_platform_file_id;
         ALTER TABLE cleanup_trash_items DROP COLUMN source_quick_hash;
@@ -406,6 +408,8 @@ fn downgrade_current_fixture_to_schema_16(path: &PathBuf) {
         ALTER TABLE cleanup_trash_items DROP COLUMN trash_platform_file_id;
         ALTER TABLE cleanup_trash_items DROP COLUMN trash_quick_hash;
         ALTER TABLE cleanup_trash_items DROP COLUMN identity_status;
+        ALTER TABLE cleanup_trash_items DROP COLUMN source_full_hash;
+        ALTER TABLE cleanup_trash_items DROP COLUMN trash_full_hash;
         DROP TABLE IF EXISTS automation_trigger_state; DROP TABLE IF EXISTS automation_runs; DROP TABLE IF EXISTS automation_intents; ALTER TABLE files DROP COLUMN filesystem_observation_key; ALTER TABLE scan_roots DROP COLUMN library_change_revision;
         DROP INDEX IF EXISTS idx_library_source_root_claims_source_state;
         DROP INDEX IF EXISTS idx_library_source_root_claims_root_path;
@@ -443,37 +447,8 @@ fn downgrade_current_fixture_to_schema_20_or_21(path: &PathBuf, version: i32) {
         [],
     )
     .expect("seed legacy pending restore");
-    conn.execute_batch(
-        r#"
-        DROP TRIGGER IF EXISTS operation_logs_phase_guard_insert;
-        DROP TRIGGER IF EXISTS operation_logs_phase_guard_update;
-        DROP TRIGGER IF EXISTS operation_logs_restore_phase_guard_insert;
-        DROP TRIGGER IF EXISTS operation_logs_restore_phase_guard_update;
-        DROP INDEX IF EXISTS idx_operation_logs_restore_phase;
-        DROP TRIGGER IF EXISTS cleanup_items_phase_guard_insert;
-        DROP TRIGGER IF EXISTS cleanup_items_phase_guard_update;
-        ALTER TABLE operation_logs DROP COLUMN source_platform_volume_id;
-        ALTER TABLE operation_logs DROP COLUMN target_platform_volume_id;
-        ALTER TABLE operation_logs DROP COLUMN source_claim_path;
-        ALTER TABLE operation_logs DROP COLUMN operation_phase;
-        ALTER TABLE operation_logs DROP COLUMN claim_created_at;
-        ALTER TABLE operation_logs DROP COLUMN claim_platform_file_id;
-        ALTER TABLE operation_logs DROP COLUMN claim_platform_volume_id;
-        ALTER TABLE operation_logs DROP COLUMN claim_full_hash;
-        ALTER TABLE operation_logs DROP COLUMN restore_claim_path;
-        ALTER TABLE operation_logs DROP COLUMN restore_phase;
-        ALTER TABLE operation_logs DROP COLUMN restore_claim_created_at;
-        ALTER TABLE operation_logs DROP COLUMN restore_claim_platform_file_id;
-        ALTER TABLE operation_logs DROP COLUMN restore_claim_platform_volume_id;
-        ALTER TABLE operation_logs DROP COLUMN restore_claim_full_hash;
-        ALTER TABLE cleanup_trash_items DROP COLUMN source_claim_path;
-        ALTER TABLE cleanup_trash_items DROP COLUMN operation_phase;
-        ALTER TABLE cleanup_trash_items DROP COLUMN claim_created_at;
-        ALTER TABLE cleanup_trash_items DROP COLUMN claim_platform_file_id;
-        ALTER TABLE cleanup_trash_items DROP COLUMN claim_full_hash;
-        "#,
-    )
-    .expect("remove schema 22 journal columns");
+    conn.execute_batch(include_str!("support/before_journal_claims.sql"))
+        .expect("remove journal claims and later volume columns from the legacy fixture");
 
     if version == 20 {
         conn.execute_batch(
@@ -1941,6 +1916,11 @@ fn schema_38_to_42_adds_source_and_operation_fencing_without_changing_global_ind
     assert_candidate_retired(&conn);
     conn.execute_batch(
         r#"
+        -- Coverage was added after the operation owner columns.
+        ALTER TABLE global_volumes DROP COLUMN coverage_undetermined;
+        ALTER TABLE global_volumes DROP COLUMN coverage_excluded;
+        ALTER TABLE global_volumes DROP COLUMN coverage_included;
+        ALTER TABLE global_volumes DROP COLUMN coverage_pending;
         ALTER TABLE global_volumes DROP COLUMN rebuild_completed_revision;
         ALTER TABLE global_volumes DROP COLUMN rebuild_intent_revision;
         ALTER TABLE global_volumes DROP COLUMN operation_state;

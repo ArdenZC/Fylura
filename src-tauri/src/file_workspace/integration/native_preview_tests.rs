@@ -30,7 +30,6 @@ use crate::{
     platform::macos::quick_look::MacThumbnailService,
     scheduler::{SchedulerConfig, WorkScheduler},
 };
-#[cfg(target_os = "macos")]
 use std::path::Path;
 use std::{
     fs,
@@ -1435,13 +1434,94 @@ fn preview_format_corpus() {
     assert!(failures.is_empty(), "{failures:?}");
 }
 
+fn observe_preview_files(db: &Database, root: &Path, paths: &[String]) {
+    use crate::db::{
+        scan::{ScanAdmissionOptions, ScanBatchInput},
+        InsertFileRequest,
+    };
+    let admission = db
+        .admit_managed_scan(&ScanAdmissionOptions {
+            request: crate::scanner::ManagedScanRequest {
+                roots: vec![root.to_string_lossy().into_owned()],
+                request_key: Some("preview-read-proof".into()),
+                dedupe: false,
+            },
+            run_id_override: None,
+        })
+        .unwrap();
+    let run = db.claim_queued_scan_run(&admission.runs[0].id).unwrap();
+    let entries: Vec<_> = paths
+        .iter()
+        .map(|path| {
+            let file = Path::new(path);
+            let normalized = path.replace('\\', "/");
+            InsertFileRequest {
+                id: normalized.clone(),
+                path: normalized,
+                name: file.file_name().unwrap().to_str().unwrap().to_owned(),
+                extension: file.extension().unwrap().to_str().unwrap().to_owned(),
+                size: file.metadata().unwrap().len() as i64,
+                mtime: 2,
+                ctime: 1,
+                is_dir: false,
+                state_code: 0,
+            }
+        })
+        .collect();
+    db.persist_scan_batch(
+        &run.dto.id,
+        run.dto.revision,
+        run.root_revision,
+        run.session_revision,
+        &ScanBatchInput {
+            entries: &entries,
+            errors: &[],
+            scanned_files: entries.len() as _,
+            scanned_directories: 0,
+            processed_bytes: 0,
+            warnings: 0,
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn preview_managed_first_lease_rejects_an_equal_byte_replacement() {
+    let fixture = Fixture::new("first-lease");
+    let runtime = fixture.runtime();
+    let db = &runtime.inner.database;
+    let path = fixture.root.join("beta.txt");
+    observe_preview_files(db, &fixture.root, &[path.to_string_lossy().into_owned()]);
+    let file_id = db.get_paged_files(Some(1), Some(0), None).unwrap().files[0]
+        .id
+        .clone();
+    let source = PreviewSourceRef::Managed { file_id };
+    let kept = fixture.root.join("kept.txt");
+    fs::rename(&path, &kept).unwrap();
+    fs::copy(&kept, &path).unwrap();
+    assert!(runtime
+        .inner
+        .read_gate
+        .current_source_version(&source)
+        .is_err());
+    assert_eq!(runtime.inner.read_gate.active_lease_count(), 0);
+    fs::rename(&path, fixture.root.join("other.txt")).unwrap();
+    fs::rename(&kept, &path).unwrap();
+    fs::write(&path, b"ordinary edit to original object").unwrap();
+    assert!(runtime
+        .inner
+        .read_gate
+        .current_source_version(&source)
+        .is_ok());
+}
+
 #[test]
 fn preview_external_open_requires_a_current_managed_preview() {
     let fixture = Fixture::new("managed-preview-open");
     let runtime = fixture.runtime();
     let db = &runtime.inner.database;
     let path = fixture.root.join("native.pdf");
-    crate::db::upsert_files_by_paths_for_db(db, &[path.to_string_lossy().into_owned()]).unwrap();
+    observe_preview_files(db, &fixture.root, &[path.to_string_lossy().into_owned()]);
     let file_id = db.get_paged_files(Some(1), Some(0), None).unwrap().files[0]
         .id
         .clone();
@@ -1791,7 +1871,7 @@ fn preview_neighbor_managed_stays_in_directory_and_cancels_with_owner() {
     fs::write(fixture.root.join("nested/other.txt"), "other").unwrap();
     let paths = ["alpha.txt", "beta.txt", "nested/other.txt"]
         .map(|name| fixture.root.join(name).to_string_lossy().into_owned());
-    crate::db::upsert_files_by_paths_for_db(db, &paths).unwrap();
+    observe_preview_files(db, &fixture.root, &paths);
     let rows = db.get_paged_files(Some(10), Some(0), None).unwrap().files;
     let file = |name: &str| PreviewSourceRef::Managed {
         file_id: rows.iter().find(|row| row.name == name).unwrap().id.clone(),

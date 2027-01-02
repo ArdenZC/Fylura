@@ -14,7 +14,7 @@ use std::{
         fd::{AsRawFd, FromRawFd, IntoRawFd},
         unix::{
             ffi::OsStrExt,
-            fs::{MetadataExt, OpenOptionsExt},
+            fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
         },
     },
     path::{Path, PathBuf},
@@ -196,7 +196,7 @@ impl Owner {
 
 // Enumerate through the already verified cache handle, including when its
 // original path has been renamed. Never enter an enumerated child by path.
-fn stage_names(cache: &File) -> io::Result<Vec<String>> {
+fn directory_names(parent: &File, select: impl Fn(&OsStr) -> bool) -> io::Result<Vec<OsString>> {
     struct Stream(*mut libc::DIR);
     impl Drop for Stream {
         fn drop(&mut self) {
@@ -205,7 +205,7 @@ fn stage_names(cache: &File) -> io::Result<Vec<String>> {
             }
         }
     }
-    let fd = cache.try_clone()?;
+    let fd = parent.try_clone()?;
     let directory = unsafe { libc::fdopendir(fd.as_raw_fd()) };
     if directory.is_null() {
         return Err(io::Error::last_os_error());
@@ -227,10 +227,9 @@ fn stage_names(cache: &File) -> io::Result<Vec<String>> {
             };
         }
         let name = unsafe { std::ffi::CStr::from_ptr((*entry).d_name.as_ptr()) };
-        if let Ok(name) = name.to_str() {
-            if is_stage_name(name) {
-                names.push(name.to_owned());
-            }
+        let name = OsStr::from_bytes(name.to_bytes());
+        if name != "." && name != ".." && select(name) {
+            names.push(name.to_owned());
         }
     }
     // Never admit more bytes based on an incomplete snapshot.
@@ -239,11 +238,14 @@ fn stage_names(cache: &File) -> io::Result<Vec<String>> {
 
 fn scan(cache: &File, now: SystemTime) -> io::Result<StageBudget> {
     let mut budget = StageBudget::default();
-    for name in stage_names(cache)? {
-        let Ok(root) = child(cache, OsStr::new(&name), true, false) else {
+    for candidate in directory_names(cache, |name| name.to_str().is_some_and(is_stage_name))? {
+        let Some(name) = candidate.to_str() else {
             continue;
         };
-        let Ok(owner) = Owner::load(cache, &root, &name) else {
+        let Ok(root) = child(cache, &candidate, true, false) else {
+            continue;
+        };
+        let Ok(owner) = Owner::load(cache, &root, name) else {
             continue;
         };
         if root.try_lock().is_ok() {
@@ -285,6 +287,21 @@ pub(super) fn cleanup_stale_pending_at(path: &Path, now: SystemTime) {
     if let Err(error) = result {
         eprintln!("{QUICK_LOOK_PENDING_CLEANUP_FAILED}:{error}");
     }
+}
+
+pub(super) fn make_private(file: &File) -> io::Result<()> {
+    let metadata = file.metadata()?;
+    require(
+        metadata.is_file() && metadata.uid() == unsafe { libc::geteuid() } && metadata.nlink() == 1,
+    )?;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))
+}
+
+pub(super) struct Thumbnail {
+    output: File,
+    file: File,
+    name: OsString,
+    proof: MacPhysicalIdentity,
 }
 
 pub(super) struct Stage {
@@ -361,6 +378,93 @@ impl Stage {
         self.owner.verify_source(&self.root, &self.source)?;
         let output = child(&self.root, OsStr::new("output"), true, false)?;
         verify(&output, self.owner.device, self.owner.output_inode, true)
+    }
+
+    // Accept exactly one helper output. Resolve the leaf from the opened
+    // output directory and retain that same descriptor through publication.
+    pub(super) fn bind_thumbnail(&self, max_bytes: u64) -> io::Result<Thumbnail> {
+        let cache = open_cache(&self.cache_path)?;
+        self.verify(&cache)?;
+        let output = child(&self.root, OsStr::new("output"), true, false)?;
+        verify(&output, self.owner.device, self.owner.output_inode, true)?;
+        let mut names = directory_names(&output, |_| true)?;
+        require(names.len() == 1)?;
+        let name = names.pop().ok_or(io::ErrorKind::NotFound)?;
+        let mut expected = OsString::from(OsStr::from_bytes(&self.owner.source));
+        expected.push(".png");
+        require(name == expected || name == "thumbnail.png" || name == "input.png")?;
+        let before = MacPhysicalIdentity::from_at(output.as_raw_fd(), &name)?;
+        require(
+            before.dev == self.owner.device
+                && before.file_type == libc::S_IFREG as u32
+                && before.nlink == 1
+                && before.size > 0
+                && before.size <= max_bytes,
+        )?;
+        let file = child(&output, &name, false, false)?;
+        require(before.matches_strict(MacPhysicalIdentity::from_fd(&file)?))?;
+        bound(&output, &name, &file)?;
+        make_private(&file)?;
+        verify(&file, self.owner.device, before.ino, false)?;
+        let proof = MacPhysicalIdentity::from_fd(&file)?;
+        require(proof.size == before.size && proof.mtime_ns == before.mtime_ns)?;
+        bound(&output, &name, &file)?;
+        Ok(Thumbnail {
+            output,
+            file,
+            name,
+            proof,
+        })
+    }
+
+    pub(super) fn publish_thumbnail(
+        &self,
+        thumbnail: &Thumbnail,
+        cache_name: &OsStr,
+    ) -> io::Result<()> {
+        require(
+            Path::new(cache_name).file_name() == Some(cache_name)
+                && cache_name.as_bytes().ends_with(b".png"),
+        )?;
+        let cache = open_cache(&self.cache_path)?;
+        self.verify(&cache)?;
+        let verify_output = || {
+            verify(
+                &thumbnail.output,
+                self.owner.device,
+                self.owner.output_inode,
+                true,
+            )?;
+            bound(&self.root, OsStr::new("output"), &thumbnail.output)?;
+            require(
+                thumbnail
+                    .proof
+                    .matches_strict(MacPhysicalIdentity::from_fd(&thumbnail.file)?),
+            )?;
+            bound(&thumbnail.output, &thumbnail.name, &thumbnail.file)
+        };
+        verify_output()?;
+        // fclonefileat consumes an open source descriptor and refuses an
+        // occupied destination. Never fall back to renaming a mutable path.
+        crate::platform::macos::copy::clone_file_if_possible(
+            &thumbnail.file,
+            cache.as_raw_fd(),
+            cache_name,
+        )
+        .map_err(io::Error::other)?;
+        let published = child(&cache, cache_name, false, false)?;
+        let copy = MacPhysicalIdentity::from_fd(&published)?;
+        verify(&published, self.owner.device, copy.ino, false)?;
+        require(
+            copy.ino != thumbnail.proof.ino
+                && copy.size == thumbnail.proof.size
+                && copy.mtime_ns == thumbnail.proof.mtime_ns,
+        )?;
+        verify_output()?;
+        self.verify(&open_cache(&self.cache_path)?)?;
+        bound(&cache, cache_name, &published)?;
+        unlink(&thumbnail.output, &thumbnail.name, &thumbnail.file, 0)?;
+        bound(&cache, cache_name, &published)
     }
 
     pub(super) fn verify_for_helper(&self) -> Result<(), String> {

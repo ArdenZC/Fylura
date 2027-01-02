@@ -425,10 +425,11 @@ export interface OperationHistoryBatch {
   state: HistoryBatchState;
 }
 
-export type HistoryExecutionState = "success" | "partial" | "failed" | "skipped" | "canceled" | "pending" | "no_op" | "unavailable";
-export type HistoryRestoreState = "not_restored" | "restorable" | "partially_restored" | "restored" | "restore_failed" | "restore_canceled" | "unavailable";
+export type HistoryExecutionState = "manual_review" | "success" | "partial" | "failed" | "skipped" | "canceled" | "pending" | "no_op" | "unavailable";
+export type HistoryRestoreState = "manual_review" | "not_restored" | "restorable" | "partially_restored" | "restored" | "restore_failed" | "restore_canceled" | "unavailable";
 
 export type HistoryBatchState =
+  | "manual_review"
   | "success"
   | "partial"
   | "failed"
@@ -479,6 +480,7 @@ export function operationBatchUndoEligibility(batch: OperationLogBatch) {
 
 export function resolveHistoryBatchExecutionState(logs: readonly OperationLog[]): HistoryExecutionState {
   if (!logs.length) return "unavailable";
+  if (logs.every((log) => log.status === "manual_review")) return "manual_review";
   const pending = logs.filter((log) => log.status === "pending").length;
   const noOp = logs.filter(isNoOpLog).length;
   const success = logs.filter((log) => log.status === "success").length;
@@ -498,6 +500,7 @@ export function resolveHistoryBatchExecutionState(logs: readonly OperationLog[])
 
 export function resolveHistoryBatchRestoreState(logs: readonly OperationLog[]): HistoryRestoreState {
   if (!logs.length) return "unavailable";
+  if (logs.some((log) => log.restore_status === "manual_review")) return "manual_review";
   const restored = logs.filter((log) => log.restore_status === "restored").length;
   const failed = logs.filter((log) => log.restore_status === "failed").length;
   const canceled = logs.filter((log) => log.restore_status === "canceled").length;
@@ -517,7 +520,7 @@ export function resolveHistoryBatchState(logs: readonly OperationLog[]): History
   const executionState = resolveHistoryBatchExecutionState(logs);
   const restoreState = resolveHistoryBatchRestoreState(logs);
   if (executionState === "success") {
-    if (restoreState === "restored" || restoreState === "partially_restored" || restoreState === "restorable" || restoreState === "restore_failed" || restoreState === "restore_canceled") return restoreState;
+    if (restoreState === "manual_review" || restoreState === "restored" || restoreState === "partially_restored" || restoreState === "restorable" || restoreState === "restore_failed" || restoreState === "restore_canceled") return restoreState;
     return executionState;
   }
   // Keep an original failure/partial execution visible even when a restore
@@ -598,6 +601,7 @@ export function historyFilterMatchesLog(log: OperationLog, filter: HistoryFilter
   // initiated Restore: system-trash records can also be unavailable/review.
   if (filter === "restore") return log.restore_status !== "not_restored";
   if (filter === "rename") return log.operation_type === "rename" || log.operation_type === "move_rename";
+  if (log.status === "manual_review" || log.restore_status === "manual_review") return true;
   const reason = restoreEligibility(log).reason;
   return reason === "backendBlocked"
     || reason === "unavailable"

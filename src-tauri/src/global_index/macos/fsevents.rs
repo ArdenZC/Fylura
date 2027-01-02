@@ -31,6 +31,7 @@ pub struct FseventsHandle {
     stopped: Arc<AtomicBool>,
     stop_signal: Arc<NativeRunLoopStopSignal>,
     thread: Option<JoinHandle<()>>,
+    pub(super) starting: Option<std::sync::mpsc::Receiver<()>>,
 }
 
 impl FseventsHandle {
@@ -62,6 +63,7 @@ pub fn start_reconcile_watcher(
     let stopped_for_handle = stopped.clone();
     let stop_signal = Arc::new(NativeRunLoopStopSignal::default());
     let stop_signal_for_thread = stop_signal.clone();
+    let (ready, starting) = std::sync::mpsc::sync_channel(1);
     let thread = thread::Builder::new()
         .name("fylura-macos-fsevents".to_string())
         .spawn(move || {
@@ -70,13 +72,14 @@ pub fn start_reconcile_watcher(
                 pending,
                 stopped,
                 stop_for_thread,
-                stop_signal_for_thread,
+                (stop_signal_for_thread, ready),
                 wake,
                 since_event_id,
             )
         })
         .map_err(|error| format!("macos_fsevents_thread_start_failed: {error}"))?;
     Ok(FseventsHandle {
+        starting: Some(starting),
         stop,
         stopped: stopped_for_handle,
         stop_signal,
@@ -151,7 +154,10 @@ fn run_fsevents(
     pending: Arc<Mutex<PendingUpdates>>,
     stopped: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
-    stop_signal: Arc<NativeRunLoopStopSignal>,
+    (stop_signal, ready): (
+        Arc<NativeRunLoopStopSignal>,
+        std::sync::mpsc::SyncSender<()>,
+    ),
     wake: Arc<GlobalIndexWakeSlot>,
     since_event_id: Option<u64>,
 ) {
@@ -235,9 +241,17 @@ fn run_fsevents(
         }
         super::trace_native_qa_phase("fsevents.stream_start", "end");
         stop_signal.install(lifecycle.stop_action());
-        if !stop.load(Ordering::Acquire) {
+        if !stop.load(Ordering::Acquire) && ready.send(()).is_ok() {
             super::trace_native_qa_phase("fsevents.run_loop", "begin");
             lifecycle.run();
+            let info = &*context.info.cast::<FseventInfo>();
+            if !stop.load(Ordering::Acquire) && !info.stopped.load(Ordering::Acquire) {
+                super::record_async_watcher_error(
+                    &info.pending,
+                    &info.wake,
+                    "macos_fsevents_run_loop_exited",
+                );
+            }
             super::trace_native_qa_phase("fsevents.run_loop", "end");
         }
         stop_signal.clear();

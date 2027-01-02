@@ -381,6 +381,68 @@ fn exact_coverage_publishes_only_unique_returned_candidates() {
 }
 
 #[test]
+fn cleanup_ai_empty_answers_do_not_publish_detector_fallbacks_as_assessments() {
+    let fixture = new_cleanup_ai_fixture();
+    let run = complete_cleanup_analysis_run(fixture.db(), &fixture.source_root);
+    let candidates = active_cleanup_candidates(fixture.db(), &run.id);
+    let ids = candidates.iter().map(|c| &c.id).collect::<Vec<_>>();
+    let response = serde_json::json!({
+        "analyses": [
+            {"candidateId": ids[0]},
+            {"candidateId": ids[1], "tier": null, "category": null, "suggestedAction": null,
+             "confidence": null, "reason": null, "riskNote": null, "trashAllowed": null,
+             "selectedByDefault": null},
+            {"candidateId": ids[2], "reason": "Check the installer version."}
+        ]
+    });
+    let provider = StaticCleanupProvider::new(vec![response.to_string()]);
+    let published = analyze_fixture_candidates(fixture.db(), &run, &candidates, &provider).unwrap();
+    assert_eq!(provider.calls.load(Ordering::Relaxed), 1);
+    assert_eq!(published.len(), 1);
+    assert_eq!(&published[0].id, ids[2]);
+    let evidence = &published[0].evidence_summary["aiAssessment"];
+    assert_eq!(evidence["coverage"]["returnedCount"], 1);
+    assert_eq!(evidence["coverage"]["omittedCount"], 2);
+    assert_eq!(
+        evidence["assessment"]["reason"],
+        "Check the installer version."
+    );
+    assert!(has_current_ai_assessment(fixture.db(), ids[2]));
+    for id in &ids[..2] {
+        assert!(!has_current_ai_assessment(fixture.db(), id));
+        assert!(fixture
+            .db()
+            .list_analysis_finding_evidence(id)
+            .unwrap()
+            .iter()
+            .all(|row| row.evidence_kind != "ai_assessment"));
+    }
+}
+
+#[test]
+fn cleanup_ai_empty_answers_preserve_duplicate_detection_and_sparse_advice() {
+    let outputs = parse_ai_cleanup_analysis_response(
+        r#"[
+            {"candidateId":"a","reason":" ","tier":"unknown","suggestedAction":"bad","confidence":0.9},
+            {"candidateId":"b"},
+            {"candidateId":"b","tier":"Review"},
+            {"candidateId":"c","riskNote":"Review dependencies."},
+            {"candidateId":"d","trashAllowed":false},
+            {"candidateId":"e","tier":"Caution"}
+        ]"#,
+    )
+    .unwrap();
+    let ids = ["a", "b", "c", "d", "e"].map(String::from);
+    let coverage = cleanup_ai_coverage(&ids, outputs).unwrap();
+    assert_eq!(coverage.counts.omitted, 1);
+    assert_eq!(coverage.counts.duplicated, 1);
+    assert_eq!(coverage.counts.returned, 3);
+    for id in ["c", "d", "e"] {
+        assert!(coverage.unique_outputs.contains_key(id));
+    }
+}
+
+#[test]
 fn reordered_provider_response_is_bound_by_exact_candidate_id() {
     let fixture = new_cleanup_ai_fixture();
     let run = complete_cleanup_analysis_run(fixture.db(), &fixture.source_root);
@@ -508,6 +570,30 @@ fn source_change_during_provider_call_makes_result_stale() {
         .expect("read stale source evidence")
         .iter()
         .all(|item| item.evidence_kind != "ai_assessment"));
+}
+
+#[test]
+fn revoked_cleanup_policy_blocks_malformed_json_retry_before_second_disclosure() {
+    let fixture = new_cleanup_ai_fixture();
+    let run = complete_cleanup_analysis_run(fixture.db(), &fixture.source_root);
+    let candidates = active_cleanup_candidates(fixture.db(), &run.id);
+    let db = fixture.db().clone();
+    let provider = StaticCleanupProvider::with_callback(
+        vec![
+            "invalid-json".into(),
+            response_for_ids(&[candidates[0].id.clone()]),
+        ],
+        move || {
+            db.conn().unwrap().execute(
+                "INSERT INTO app_settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                rusqlite::params![AI_SETTINGS_KEY,serde_json::to_string(&AISettings::default()).unwrap()]
+            ).unwrap();
+        },
+    );
+    let result = analyze_fixture_candidates(fixture.db(), &run, &candidates[..1], &provider);
+    assert!(result.is_err());
+    assert_eq!(provider.calls.load(Ordering::Relaxed), 1);
+    assert!(!has_current_ai_assessment(fixture.db(), &candidates[0].id));
 }
 
 #[test]
@@ -1170,6 +1256,17 @@ impl StaticCleanupProvider {
 }
 
 impl AIProvider for StaticCleanupProvider {
+    fn chat_json_with_dispatch(
+        &self,
+        request: AIChatRequest,
+        cancelled: &dyn Fn() -> bool,
+        dispatch: Option<&crate::ai::provider::ChatDispatch<'_>>,
+    ) -> Result<String, AIProviderError> {
+        if cancelled() || dispatch.is_some_and(|allow| !allow(&mut || {})) {
+            return Err(AIProviderError::new("denied"));
+        }
+        self.chat_json(request)
+    }
     fn chat_json(&self, request: AIChatRequest) -> Result<String, AIProviderError> {
         self.requests
             .lock()

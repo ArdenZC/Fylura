@@ -104,7 +104,7 @@ pub struct AnalysisDetectorDto {
     pub error_message: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AnalysisFindingDto {
     pub id: String,
@@ -374,6 +374,17 @@ impl Database {
         let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let (scope, scope_hash) = canonical_analysis_scope(&tx, requested_scope)?;
+        // Retries can originate from older runs without passing through the
+        // command's detector registry. Managed subsets are read-only.
+        if scope["kind"] == "explicit_enabled_scan_roots"
+            && detectors
+                .iter()
+                .any(|(id, _)| id != crate::analysis::LARGE_FILE_DETECTOR)
+        {
+            return Err(DbError::Validation(
+                "Explicit managed roots support only the large-file detector.".into(),
+            ));
+        }
         let detector_set = detectors
             .iter()
             .map(|(id, version)| format!("{id}:v{version}"))
@@ -534,7 +545,7 @@ impl Database {
         let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let run = query_analysis_run(&tx, run_id)?;
-        if is_analysis_terminal(&run.status) {
+        if is_analysis_terminal(&run.status) || run.status == "cancelling" {
             tx.commit()?;
             return Ok(run);
         }
@@ -549,10 +560,16 @@ impl Database {
             ));
         }
         tx.execute(
-            "UPDATE analysis_run_detectors SET status = CASE WHEN status IN ('queued', 'running') THEN 'cancelled' ELSE status END, revision = revision + 1 WHERE run_id = ?1 AND status IN ('queued', 'running')",
-            params![run_id],
+            "UPDATE analysis_run_detectors SET status = 'cancelled', finished_at = ?2, revision = revision + 1 WHERE run_id = ?1 AND status IN ('queued', 'running')",
+            params![run_id, now],
         )?;
-        let updated = query_analysis_run(&tx, run_id)?;
+        let mut updated = query_analysis_run(&tx, run_id)?;
+        // A queued run has no owner yet. Once it is cancelling no worker
+        // can claim it, so release the active scope in this transaction.
+        if run.status == "queued" {
+            finish_analysis_cancellation_tx(&tx, &updated)?;
+            updated = query_analysis_run(&tx, run_id)?;
+        }
         tx.commit()?;
         Ok(updated)
     }
@@ -990,15 +1007,11 @@ impl Database {
         let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let run = query_analysis_run(&tx, run_id)?;
+        if run.status == "cancelled" {
+            return Ok(AnalysisPublishOutcome::Cancelled);
+        }
         if run.cancel_requested || run.status == "cancelling" {
-            finish_analysis_run_tx(
-                &tx,
-                &run,
-                "cancelled",
-                false,
-                Some("cancelled"),
-                Some("Analysis run was cancelled before publication."),
-            )?;
+            finish_analysis_cancellation_tx(&tx, &run)?;
             tx.commit()?;
             return Ok(AnalysisPublishOutcome::Cancelled);
         }
@@ -1368,6 +1381,40 @@ impl Database {
                 finding.status = "stale".into();
                 finding.executable = false;
                 finding.exact_reclaimable_bytes = None;
+            }
+        }
+        Ok(())
+    }
+
+    /// Called under the same SQLite write lock that admits the cleanup batch.
+    /// The decision may change without bumping the Finding revision.
+    pub(crate) fn validate_cleanup_admission(
+        tx: &Transaction<'_>,
+        expected: &[AnalysisFindingDto],
+    ) -> Result<(), DbError> {
+        let mut query = tx.prepare(&format!(
+            "{ANALYSIS_FINDING_SELECT} LEFT JOIN analysis_finding_decisions AS d
+             ON d.finding_key = f.finding_key WHERE f.id = ?1 AND f.status = 'active'"
+        ))?;
+        let mut runs = HashSet::new();
+        for finding in expected {
+            if runs.insert(&finding.run_id) {
+                let run = query_analysis_run(tx, &finding.run_id)?;
+                if run.scope["kind"] != "approved_cleanup_paths"
+                    || !matches!(run.status.as_str(), "completed" | "completed_with_warnings")
+                {
+                    return Err(DbError::Validation(
+                        "cleanup_run_no_longer_executable".into(),
+                    ));
+                }
+            }
+            let current = query
+                .query_row([&finding.id], analysis_finding_from_row)
+                .optional()?;
+            if current.as_ref() != Some(finding) {
+                return Err(DbError::Validation(
+                    "cleanup_finding_or_decision_changed".into(),
+                ));
             }
         }
         Ok(())
@@ -1747,14 +1794,20 @@ impl Database {
             tx.commit()?;
             return Ok(run);
         }
-        finish_analysis_run_tx(
-            &tx,
-            &run,
-            "failed",
-            false,
-            Some(error_code),
-            Some(error_message),
-        )?;
+        // A scanner can return early on cancellation, or lose its revision
+        // while the request is being recorded. Neither is a worker failure.
+        if run.cancel_requested || run.status == "cancelling" {
+            finish_analysis_cancellation_tx(&tx, &run)?;
+        } else {
+            finish_analysis_run_tx(
+                &tx,
+                &run,
+                "failed",
+                false,
+                Some(error_code),
+                Some(error_message),
+            )?;
+        }
         let updated = query_analysis_run(&tx, run_id)?;
         tx.commit()?;
         Ok(updated)
@@ -2060,6 +2113,20 @@ fn is_analysis_terminal(status: &str) -> bool {
     matches!(
         status,
         "completed" | "completed_with_warnings" | "cancelled" | "failed" | "interrupted"
+    )
+}
+
+fn finish_analysis_cancellation_tx(
+    tx: &Transaction<'_>,
+    run: &AnalysisRunDto,
+) -> Result<(), DbError> {
+    finish_analysis_run_tx(
+        tx,
+        run,
+        "cancelled",
+        false,
+        Some("cancelled"),
+        Some("Analysis run was cancelled before publication."),
     )
 }
 

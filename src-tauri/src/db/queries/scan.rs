@@ -983,6 +983,7 @@ fn issue366_thread_cpu_time_ns() -> Option<u128> {
 #[cfg(all(test, feature = "performance-test-tauri"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ManagedScanWriteTestPoint {
+    BeforeCheckout,
     BeforeTransaction,
     TransactionAcquired,
     AfterCommit,
@@ -1721,9 +1722,20 @@ impl Database {
                         .as_deref()
                         .is_some_and(|code| code.ends_with("retry_exhausted"))
                 {
-                    root.watcher_last_error_code = Some("watcher_registration_failed".to_string());
-                    root.watcher_last_error_message =
-                        Some("No active file watcher. Retry from settings.".to_string());
+                    let (code, message) = if self.watcher_coverage.registered(&root.normalized_path)
+                    {
+                        (
+                            "watcher_batch_not_recorded",
+                            "Watcher event loss is awaiting reconciliation.",
+                        )
+                    } else {
+                        (
+                            "watcher_registration_failed",
+                            "No active file watcher. Retry from settings.",
+                        )
+                    };
+                    root.watcher_last_error_code = Some(code.to_string());
+                    root.watcher_last_error_message = Some(message.to_string());
                 }
             }
         }
@@ -2423,12 +2435,8 @@ impl Database {
         let mut warning = None;
         let path_filter = ManagedPathFilter::new(Path::new(&root_path));
 
-        for raw_path in paths
-            .iter()
-            .map(|value| value.trim())
-            .filter(|value| !value.is_empty())
-        {
-            let normalized = normalize_scan_root_path(raw_path);
+        for raw_path in paths.iter().filter(|path| !path.trim().is_empty()) {
+            let normalized = normalize_observed_path(raw_path);
             if normalized.is_empty() || !watcher_path_within_root(&root_path, &normalized) {
                 reconciliation_required = true;
                 warning = Some("Watcher path did not map to exactly one managed root.".to_string());
@@ -2703,6 +2711,8 @@ impl Database {
         expected_session_revision: i64,
         batch: &ScanBatchInput<'_>,
     ) -> Result<ScanRunRecord, DbError> {
+        #[cfg(all(test, feature = "performance-test-tauri"))]
+        invoke_managed_scan_write_test_hook(run_id, ManagedScanWriteTestPoint::BeforeCheckout);
         let (mut conn, trace_checkout) =
             checkout_managed_scan_write_connection!(self, Some(run_id))?;
         #[cfg(all(test, feature = "performance-test-tauri"))]
@@ -3270,14 +3280,18 @@ impl Database {
             ));
         }
 
-        let rule_recovery_succeeded = input.rule_recovery_succeeded && !watcher_changed_during_scan;
+        let rule_recovery_succeeded =
+            success && input.rule_recovery_succeeded && !watcher_changed_during_scan;
         let rule_failure_pending = !rule_recovery_succeeded
             && (matches!(
                 root_watcher_error_code.as_deref(),
                 Some("watcher_rule_failure" | "watcher_rule_retry_exhausted")
             ) || root_rule_recovery_required
                 || input.error_code.as_deref() == Some("watcher_rule_failure"));
-        let effective_terminal_status = if watcher_changed_during_scan || rule_failure_pending {
+        // Pending rule recovery survives an unsuccessful scan independently of
+        // that scan's terminal status, root health and diagnostic.
+        let rule_failure_warning = success && rule_failure_pending;
+        let effective_terminal_status = if watcher_changed_during_scan || rule_failure_warning {
             "completed_with_warnings"
         } else {
             input.terminal_status.as_str()
@@ -3285,14 +3299,14 @@ impl Database {
         let durable_success = success && !watcher_changed_during_scan && !rule_failure_pending;
         let final_error_code = if watcher_changed_during_scan {
             Some("watcher_changed_during_scan")
-        } else if rule_failure_pending {
+        } else if rule_failure_warning {
             Some("watcher_rule_failure")
         } else {
             input.error_code.as_deref()
         };
         let final_error_message = if watcher_changed_during_scan {
             Some("Filesystem changes arrived while the scan was running; a follow-up reconciliation is required.")
-        } else if rule_failure_pending {
+        } else if rule_failure_warning {
             input
                 .error_message
                 .as_deref()
@@ -3350,11 +3364,16 @@ impl Database {
 
         // A completed snapshot is valid evidence for the run only. It cannot
         // certify continuous coverage when the native subscription is absent.
-        let unmonitored = durable_success
+        let missing_coverage = durable_success
             && requires_listener
-            && (!self.watcher_coverage.covers(&record.dto.root_path)
-                || crate::settings::check_managed_root(&tx, &record.dto.root_path).is_err());
-        let health = if watcher_changed_during_scan || rule_failure_pending || unmonitored {
+            && !self.watcher_coverage.covers(&record.dto.root_path);
+        let pending_gap =
+            missing_coverage && self.watcher_coverage.registered(&record.dto.root_path);
+        let unmonitored = missing_coverage
+            || (durable_success
+                && requires_listener
+                && crate::settings::check_managed_root(&tx, &record.dto.root_path).is_err());
+        let health = if watcher_changed_during_scan || rule_failure_warning || unmonitored {
             "reconciliation_required"
         } else if success {
             if effective_terminal_status == "completed_with_warnings" {
@@ -3393,6 +3412,7 @@ impl Database {
                     ELSE watcher_last_applied_at
                 END,
                 watcher_last_error_code = CASE
+                    WHEN ?17 = 1 THEN 'watcher_batch_not_recorded'
                     WHEN ?16 = 1 THEN 'watcher_registration_failed'
                     WHEN ?14 = 1 THEN NULL
                     WHEN ?13 = 1 THEN COALESCE(?5, watcher_last_error_code)
@@ -3400,6 +3420,7 @@ impl Database {
                     ELSE watcher_last_error_code
                 END,
                 watcher_last_error_message = CASE
+                    WHEN ?17 = 1 THEN 'Watcher event loss is awaiting reconciliation.'
                     WHEN ?16 = 1 THEN 'No active file watcher. Retry from settings.'
                     WHEN ?14 = 1 THEN NULL
                     WHEN ?13 = 1 THEN COALESCE(?6, watcher_last_error_message)
@@ -3437,10 +3458,11 @@ impl Database {
                 run_id,
                 record.dto.generation,
                 record.current_watcher_revision,
-                bool_to_i64(rule_failure_pending),
+                bool_to_i64(rule_failure_warning),
                 bool_to_i64(rule_recovery_succeeded),
                 bool_to_i64(rule_failure_pending),
                 bool_to_i64(unmonitored),
+                bool_to_i64(pending_gap),
             ],
         )?;
         if root_changed != 1 {
@@ -4097,33 +4119,20 @@ fn update_session_projection_tx(
         .iter()
         .filter(|status| matches!(status.as_str(), "queued" | "cancelled_not_started"))
         .count() as i64;
-    // Duplicate detection runs over rows that were successfully indexed; its
-    // correctness does not depend on the index being *complete*.  A run that ended in
-    // `requires_reconciliation` still persisted every file it managed to observe, so
-    // suppressing dedupe there would drop a user-requested result for a reason that
-    // does not affect it.  Only a run that indexed nothing is ineligible.
-    let dedupe_eligible_root_count = statuses
-        .iter()
-        .filter(|status| {
-            matches!(
-                status.as_str(),
-                "completed" | "completed_with_warnings" | "requires_reconciliation"
-            )
-        })
-        .count() as i64;
-    let dedupe_pending = terminal
-        && matches!(
-            status,
-            "completed" | "completed_with_warnings" | "requires_reconciliation"
-        )
+    // Dispatch and restart recovery can only claim successful sessions.
+    let project_dedupe = terminal
         && session.dedupe_requested
-        && dedupe_eligible_root_count > 0
         && matches!(
             session.dedupe_dispatch_state.as_str(),
             "not_requested" | "pending" | "unknown" | "failed"
         );
+    let dedupe_pending = project_dedupe
+        && matches!(status, "completed" | "completed_with_warnings")
+        && completed_root_count > 0;
     let dedupe_state = if dedupe_pending {
         "pending"
+    } else if project_dedupe && status == "requires_reconciliation" {
+        "suppressed"
     } else {
         &session.dedupe_dispatch_state
     };
@@ -4225,7 +4234,7 @@ fn unavailable_path_has_live_rows(
     conn: &rusqlite::Connection,
     blocked: &Path,
 ) -> rusqlite::Result<bool> {
-    let prefix = normalize_scan_root_path(&blocked.to_string_lossy());
+    let prefix = normalize_observed_path(&blocked.to_string_lossy());
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM files WHERE is_stale = 0 AND
           (path = ?1 OR (path >= ?1 || '/' AND path < ?1 || '0')))",
@@ -4236,14 +4245,8 @@ fn unavailable_path_has_live_rows(
 
 pub(super) fn watcher_path_within_root(root: &str, path: &str) -> bool {
     let root = root_identity_key(&normalize_scan_root_path(root));
-    let path = root_identity_key(&normalize_scan_root_path(path));
-    if root == "/" {
-        return path.starts_with('/');
-    }
-    path == root
-        || path
-            .strip_prefix(&root)
-            .is_some_and(|suffix| suffix.starts_with('/'))
+    let path = root_identity_key(&normalize_observed_path(path));
+    path == root || is_descendant_key(&root, &path)
 }
 
 /// A notify rename can arrive as one event or as separate old/new events.
@@ -4774,6 +4777,10 @@ fn insert_scan_errors_tx(
 }
 
 fn root_patterns(root: &str) -> (String, String, String, String) {
+    if crate::path_identity::has_posix_root(root) {
+        let pattern = super::descendant_glob(root, '/');
+        return (root.to_owned(), pattern.clone(), root.to_owned(), pattern);
+    }
     let slash = root.replace('\\', "/");
     let backslash = slash.replace('/', "\\");
     let first = super::descendant_glob(&slash, '/');
@@ -4782,8 +4789,9 @@ fn root_patterns(root: &str) -> (String, String, String, String) {
 }
 
 fn ignored_subtree_like_patterns(root: &str) -> Vec<String> {
-    let slash_root = escape_like_pattern_local(&root.replace('\\', "/"));
-    let backslash_root = escape_like_pattern_local(&root.replace('\\', "/").replace('/', "\\"));
+    let slash = crate::path_identity::normalize_separators(root);
+    let slash_root = escape_like_pattern_local(&slash);
+    let backslash_root = escape_like_pattern_local(&slash.replace('/', "\\"));
     let mut patterns = Vec::new();
 
     // Keep legacy exclusions as an additional lossless historical guard.
@@ -5254,8 +5262,12 @@ fn canonical_request_hash(
 }
 
 pub(crate) fn normalize_scan_root_path(path: &str) -> String {
-    let trimmed = trim_trailing_path_separators(path.trim());
-    normalize_path_text(trimmed)
+    normalize_observed_path(path.trim())
+}
+
+// Watcher paths are native observations. Only user-entered roots are trimmed.
+fn normalize_observed_path(path: &str) -> String {
+    normalize_path_text(trim_trailing_path_separators(path))
 }
 
 fn root_identity_key(path: &str) -> String {
@@ -5269,18 +5281,32 @@ fn root_identity_key(path: &str) -> String {
 fn is_nested_root(parent: &str, child: &str) -> bool {
     let parent = root_identity_key(&normalize_scan_root_path(parent));
     let child = root_identity_key(&normalize_scan_root_path(child));
-    child != parent
-        && child
-            .strip_prefix(&parent)
-            .is_some_and(|suffix| suffix.starts_with('/'))
+    is_descendant_key(&parent, &child)
+}
+
+fn is_descendant_key(parent: &str, child: &str) -> bool {
+    // Filesystem and drive roots already end at a component boundary.
+    if parent == "/" {
+        return child != parent && crate::path_identity::has_posix_root(child);
+    }
+    !parent.is_empty()
+        && child.strip_prefix(parent).is_some_and(|suffix| {
+            !suffix.is_empty() && (parent.ends_with('/') || suffix.starts_with('/'))
+        })
 }
 
 fn root_paths_overlap(left: &str, right: &str) -> bool {
-    let left = normalize_scan_root_path(left);
-    let right = normalize_scan_root_path(right);
-    root_identity_key(&left) == root_identity_key(&right)
-        || is_nested_root(&left, &right)
-        || is_nested_root(&right, &left)
+    // An active lease can still carry a legacy mixed-separator spelling.
+    // Only admission treats an ambiguous spelling as a conflict. Never use
+    // this conservative check to assign files, fold roots or mark rows stale.
+    let overlaps = |a: &str, b: &str| {
+        let a = root_identity_key(&normalize_scan_root_path(a));
+        let b = root_identity_key(&normalize_scan_root_path(b));
+        a == b || is_descendant_key(&a, &b) || is_descendant_key(&b, &a)
+    };
+    overlaps(left, right)
+        || ((left.contains('\\') || right.contains('\\'))
+            && overlaps(&left.replace('\\', "/"), &right.replace('\\', "/")))
 }
 
 fn scan_root_display_name(path: &str) -> String {
@@ -5302,6 +5328,26 @@ fn bump_root_change_revision(conn: &Connection, root_id: &str) -> Result<(), DbE
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn posix_reconciliation_cannot_mark_a_similarly_spelled_tree_stale() {
+        let root = r"/Users/me/a\b";
+        let literal = r"/Users/me/a\b/doc";
+        let nested = "/Users/me/a/b/doc";
+        let (a, first, b, second) = super::root_patterns(root);
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        for (path, expected) in [(literal, true), (nested, false)] {
+            assert_eq!(super::watcher_path_within_root(root, path), expected);
+            let matches: bool = db
+                .query_row(
+                    "SELECT ?1 = ?2 OR ?1 GLOB ?3 OR ?1 = ?4 OR ?1 GLOB ?5",
+                    rusqlite::params![path, a, first, b, second],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(matches, expected);
+        }
+    }
+
     use super::*;
     use std::{
         fs,
@@ -6385,6 +6431,25 @@ mod tests {
     }
 
     #[test]
+    fn scan_volume_roots_cover_descendants_without_collapsing_other_volumes() {
+        for (root, nested, sibling) in [
+            ("/", "/data/one", "D:/one"),
+            ("/", "/data/one", "//host/share/one"),
+            ("/", r"/\name/doc", "D:/one"),
+            ("D:/", "D:/data/one", "E:/data/one"),
+            (r"D:\", r"D:\data\one", "D:relative"),
+        ] {
+            assert!(root_paths_overlap(root, nested), "{root} vs {nested}");
+            assert!(root_paths_overlap(nested, root));
+            assert!(watcher_path_within_root(root, nested));
+            assert!(!watcher_path_within_root(root, sibling));
+            assert!(!root_paths_overlap(root, sibling));
+            let resolved = resolve_requested_roots(&[root.into(), nested.into()]);
+            assert_eq!(effective_roots(&resolved).len(), 1);
+        }
+    }
+
+    #[test]
     fn active_child_rejects_parent_and_root_overlap_normalizes_separators() {
         let db = test_db("root-overlap-child");
         let parent = format!("/tmp/zen-canvas-overlap-child-{}", new_job_id("root"));
@@ -7156,6 +7221,50 @@ mod tests {
     }
 
     #[test]
+    fn dedupe_is_suppressed_when_any_root_requires_reconciliation() {
+        let db = test_db("dedupe-incomplete");
+        let root = format!("/tmp/zen-canvas-dedupe-{}", new_job_id("root"));
+        let mut options = request(&root, "dedupe-incomplete");
+        options.request.roots.push(format!("{root}-second"));
+        options.request.dedupe = true;
+        let admission = db.admit_managed_scan(&options).unwrap();
+        for (index, status) in ["requires_reconciliation", "completed"]
+            .into_iter()
+            .enumerate()
+        {
+            let run = db.claim_queued_scan_run(&admission.runs[index].id).unwrap();
+            let result = db
+                .finalize_scan_run(
+                    &run.dto.id,
+                    run.dto.revision,
+                    run.root_revision,
+                    run.session_revision,
+                    &ScanFinalizeInput {
+                        terminal_status: status.to_string(),
+                        error_code: (index == 0).then(|| "coverage_incomplete".to_string()),
+                        error_message: None,
+                        allow_stale_reconciliation: false,
+                        rule_recovery_succeeded: false,
+                    },
+                )
+                .unwrap();
+            assert!(!result.dedupe_pending);
+            if index == 0 {
+                assert_eq!(result.session.status, "running");
+                assert_eq!(result.session.dedupe_dispatch_state, "not_requested");
+            }
+        }
+        let session = db.get_scan_session(&admission.session.id).unwrap();
+        assert_eq!(session.status, "requires_reconciliation");
+        assert_eq!(session.completed_root_count, 1);
+        assert!(session.dedupe_requested);
+        assert_eq!(session.dedupe_dispatch_state, "suppressed");
+        assert_eq!(session.dedupe_attempt_count, 0);
+        assert!(db.list_dedupe_dispatch_candidates(1).unwrap().is_empty());
+        assert!(db.claim_dedupe_dispatch(&session.id).unwrap().is_none());
+    }
+
+    #[test]
     fn cancellation_is_rejected_after_stale_reconciliation_has_committed() {
         let db = test_db("cancel-finalizing");
         let root = format!("/tmp/zen-canvas-scan-finalizing-{}", new_job_id("root"));
@@ -7514,6 +7623,52 @@ mod tests {
         )
         .unwrap();
         assert!(!live("F:/cloud/a"));
+    }
+
+    #[test]
+    fn watcher_preserves_trailing_whitespace_in_native_names() {
+        let db = test_db("watcher-literal-siblings");
+        let root = crate::path_filter::managed_test_temp_dir().join(new_job_id("watcher-literal"));
+        fs::create_dir_all(&root).unwrap();
+        let root_id = watcher_root_id(&db, &root);
+        let first = root.join("doc.txt");
+        // NTFS and APFS both support a literal trailing non-breaking space.
+        let second = root.join("doc.txt\u{a0}");
+        fs::write(&first, b"first").unwrap();
+        fs::write(&second, b"second").unwrap();
+        let plain = normalize_path_text(&first.to_string_lossy());
+        let literal = normalize_path_text(&second.to_string_lossy());
+        let apply = |paths: &[String]| {
+            let rev = db
+                .begin_watcher_revision(&root_id)
+                .unwrap()
+                .unwrap()
+                .watcher_revision;
+            let changed = db
+                .apply_watcher_exact_mutations(&root_id, rev, paths, &HashSet::new())
+                .unwrap();
+            assert!(!changed.reconciliation_required);
+            assert!(db.complete_watcher_revision(&root_id, rev).unwrap());
+            changed.upserted_paths
+        };
+        let seen = apply(&[plain.clone(), literal.clone()]);
+        fs::remove_file(&second).unwrap();
+        let deleted = apply(std::slice::from_ref(&literal));
+        let conn = db.conn().unwrap();
+        let stale = |path: &str| {
+            conn.query_row(
+                "SELECT is_stale FROM files WHERE path = ?1",
+                [path],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap()
+        };
+        fs::remove_file(first).unwrap();
+        fs::remove_dir(root).unwrap();
+        assert_eq!(seen, [plain.clone(), literal.clone()]);
+        assert!(deleted.is_empty());
+        assert!(!stale(&plain));
+        assert!(stale(&literal));
     }
 
     #[test]
@@ -8631,6 +8786,87 @@ mod tests {
             pending.active_run_id.as_deref(),
             Some(running.dto.id.as_str())
         );
+    }
+
+    #[test]
+    fn pending_rule_recovery_preserves_unsuccessful_scan_outcomes() {
+        let db = test_db("watcher-rule-unsuccessful");
+        for (status, code, expected_health) in [
+            ("cancelled", "cancelled", "reconciliation_required"),
+            ("failed", "worker_failure", "reconciliation_required"),
+            (
+                "interrupted",
+                "process_interrupted",
+                "reconciliation_required",
+            ),
+            ("requires_reconciliation", "root_missing", "missing"),
+            (
+                "requires_reconciliation",
+                "root_permission",
+                "permission_required",
+            ),
+        ] {
+            let root = format!("/tmp/zen-canvas-rule-{}", new_job_id("root"));
+            let mut options = request(&root, code);
+            options.request.dedupe = true;
+            let admission = db.admit_managed_scan(&options).unwrap();
+            let root_id = &admission.runs[0].scan_root_id;
+            assert!(db
+                .mark_watcher_reconciliation(root_id, "watcher_rule_failure", "rule failed")
+                .unwrap());
+            let mut run = db.claim_queued_scan_run(&admission.runs[0].id).unwrap();
+            if status == "cancelled" {
+                run = db.request_scan_cancellation(&run.dto.id).unwrap();
+            }
+            let result = db
+                .finalize_scan_run(
+                    &run.dto.id,
+                    run.dto.revision,
+                    run.root_revision,
+                    run.session_revision,
+                    &ScanFinalizeInput {
+                        terminal_status: status.to_string(),
+                        error_code: Some(code.to_string()),
+                        error_message: Some("scan stopped".to_string()),
+                        allow_stale_reconciliation: false,
+                        rule_recovery_succeeded: false,
+                    },
+                )
+                .unwrap();
+            assert_eq!(result.run.dto.status, status);
+            assert_eq!(result.run.dto.error_code.as_deref(), Some(code));
+            assert_eq!(
+                result.run.dto.error_message.as_deref(),
+                Some("scan stopped")
+            );
+            assert_eq!(result.session.roots[0].status, status);
+            assert_eq!(result.session.status, status);
+            assert_eq!(result.session.completed_root_count, 0);
+            assert!(!result.dedupe_pending);
+            let health = db.get_scan_root_health(Some(root_id), None).unwrap();
+            assert_eq!(health.health_status, expected_health);
+            assert_eq!(health.last_error_code.as_deref(), Some(code));
+            assert_eq!(health.last_error_message.as_deref(), Some("scan stopped"));
+            assert!(health.needs_reconciliation);
+            assert!(health.watcher_rule_recovery_required);
+            assert_eq!(health.last_successful_generation, None);
+            assert_eq!(
+                health.watcher_last_error_code.as_deref(),
+                Some("watcher_rule_failure")
+            );
+            assert_eq!(
+                health.watcher_last_error_message.as_deref(),
+                Some("rule failed")
+            );
+            let payload = crate::watcher::WatcherReconciliationStatusEvent::from(health);
+            assert_eq!(payload.health_status, expected_health);
+            assert!(payload.pending && payload.needs_reconciliation);
+            assert!(payload.watcher_rule_recovery_required);
+            assert_eq!(
+                payload.last_error_code.as_deref(),
+                Some("watcher_rule_failure")
+            );
+        }
     }
 
     #[test]

@@ -474,6 +474,50 @@ mod tests {
             .unwrap_or_else(|| panic!("missing NSIS macro {macro_name}"))
     }
 
+    fn nsis_instructions(body: &str) -> String {
+        body.lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with(';'))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn assert_captured_service_delete(body: &str) {
+        let instructions = nsis_instructions(body);
+        // A same-name service must never be reopened or deleted by name.
+        assert!(!instructions.to_ascii_lowercase().contains("sc.exe"));
+        assert!(!instructions.contains("OpenService"));
+        assert_eq!(instructions.matches("DeleteService(").count(), 1);
+        let (guard, result) = instructions
+            .split_once(
+                "System::Call 'advapi32::DeleteService(p $ZC_UNINSTALL_SERVICE_HANDLE) i.r0'",
+            )
+            .expect("uninstall deletes only through its previously captured SCM handle");
+        assert!(!guard.contains("Call un.CloseCapturedZenCanvasService"));
+        assert!(guard.contains(
+            "${If} $ZC_UNINSTALL_SERVICE_STATE_CAPTURED != 1\nGoto un_delete_unverified"
+        ));
+        assert!(guard.contains(
+            "Call un.ReadZenCanvasIndexServiceRuntimeState\nCall un.ReadZenCanvasIndexServiceOwnership"
+        ));
+        assert!(guard.ends_with(concat!(
+            "${If} $ZC_UNINSTALL_ORIGINAL_SERVICE != 1\n",
+            "${OrIf} $ZC_UNINSTALL_SERVICE_HANDLE == 0\n",
+            "${OrIf} $ZC_INDEX_SERVICE_RUNTIME_STATE != 2\n",
+            "${OrIf} $ZC_INDEX_SERVICE_OWNERSHIP != 1\n",
+            "Goto un_delete_unverified\n${EndIf}\n"
+        )));
+        assert!(result.starts_with("\nCall un.CloseCapturedZenCanvasService\n${If} $0 == 0"));
+        assert!(result.contains("un_delete_unverified:\nCall un.CloseCapturedZenCanvasService"));
+        let (_, wait) = result
+            .split_once("un_delete_wait_loop:")
+            .expect("verify removal");
+        assert!(wait.contains("${If} $ZC_INDEX_SERVICE_RUNTIME_STATE == 4"));
+        assert!(wait.contains(
+            "${If} $ZC_REG_KEY_STATE == ${ZC_REG_KEY_ABSENT}\nStrCpy $ZC_UNINSTALL_SERVICE_CLEAN 1"
+        ));
+    }
+
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum PreviewArtifactState {
         Present,
@@ -1118,13 +1162,7 @@ mod tests {
         );
         assert!(un_stop.contains("Call un.RecoverZenCanvasPreDeleteAbort"));
         let un_delete = function_body(hooks, "un.DeleteZenCanvasIndexService");
-        assert!(
-            un_delete
-                .find("Call un.ReadZenCanvasIndexServiceOwnership")
-                .unwrap()
-                < un_delete.find("sc.exe\" delete").unwrap()
-        );
-        assert!(un_delete.contains("$ZC_INDEX_SERVICE_OWNERSHIP != 1"));
+        assert_captured_service_delete(un_delete);
         assert!(!un_delete.contains("Call un.RollbackZenCanvasPreviewQuiesce"));
 
         let un_finalize = function_body(hooks, "un.FinalizeZenCanvasPreviewUninstall");
@@ -1140,8 +1178,12 @@ mod tests {
             .and_then(|body| body.split("!macroend").next())
             .expect("postuninstall hook");
         assert!(
-            postuninstall.find("Call un.FinalizeZenCanvasPreviewUninstall")
-                < postuninstall.find("Call un.DeleteZenCanvasIndexService")
+            postuninstall
+                .find("Call un.FinalizeZenCanvasPreviewUninstall")
+                .expect("finalize preview")
+                < postuninstall
+                    .find("Call un.DeleteZenCanvasIndexService")
+                    .expect("delete captured service")
         );
         assert!(!postuninstall.contains("Call un.StopZenCanvasIndexService"));
     }
@@ -1365,12 +1407,31 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/../../windows/installer-hooks.nsh"
         ));
-        let ownership = macro_body(hooks, "ZC_READ_INDEX_SERVICE_OWNERSHIP_BODY");
-        assert!(ownership.contains("ReadRegStr $0 HKLM \"${ZC_INDEX_SERVICE_KEY}\" \"ImagePath\""));
-        assert!(ownership.contains("$ZC_INDEX_SERVICE_EXPECTED_IMAGE_PATH"));
+        // The old ReadRegStr and EnumRegKey commands remain in compatibility
+        // comments. Require the raw, typed ownership checks in executable NSIS.
+        let ownership =
+            nsis_instructions(macro_body(hooks, "ZC_READ_INDEX_SERVICE_OWNERSHIP_BODY"));
+        assert!(ownership.contains(
+            r#"!insertmacro ZC_REG_QUERY_KEY_STATE ${ZC_REG_ROOT_HKLM} "${ZC_INDEX_SERVICE_KEY}""#
+        ));
+        assert!(ownership.contains(r#"!insertmacro ZC_REG_QUERY_STRING_STATE ${ZC_REG_ROOT_HKLM} "${ZC_INDEX_SERVICE_KEY}" "ImagePath" "$ZC_INDEX_SERVICE_EXPECTED_IMAGE_PATH" ${ZC_REG_STRING_EXPAND_SZ_ONLY}"#));
         assert!(ownership.contains("--index-service"));
-        assert!(ownership.contains("StrCpy $ZC_INDEX_SERVICE_OWNERSHIP 2"));
-        assert!(ownership.contains("EnumRegKey $2 HKLM \"${ZC_INDEX_SERVICE_PARENT_KEY}\""));
+        assert!(ownership.contains("${If} $ZC_REG_VALUE_STATE == ${ZC_REG_VALUE_EXACT}\nStrCpy $ZC_INDEX_SERVICE_OWNERSHIP 1\n${Else}\nStrCpy $ZC_INDEX_SERVICE_OWNERSHIP 2"));
+        let capture = nsis_instructions(function_body(
+            hooks,
+            "un.CaptureZenCanvasOriginalServiceState",
+        ));
+        let opened = capture
+            .find("OpenServiceW(p r1, w r0, i 0x00010000)")
+            .expect("capture DELETE handle");
+        let stored = capture
+            .find("StrCpy $ZC_UNINSTALL_SERVICE_HANDLE $2")
+            .expect("keep original service");
+        let checked = capture
+            .find("Call un.ReadZenCanvasIndexServiceOwnership")
+            .expect("verify service ownership");
+        assert!(opened < stored && stored < checked);
+        assert!(capture.contains("${If} $3 != 1060\nGoto un_capture_service_failed"));
         assert!(!hooks.to_ascii_lowercase().contains("sc qc"));
 
         let expected = "\"C:\\\\Program Files\\\\Fylura\\\\fylura.exe\" --index-service";
@@ -1406,13 +1467,7 @@ mod tests {
                 < delete_index
         );
         let un_delete = function_body(hooks, "un.DeleteZenCanvasIndexService");
-        assert!(
-            un_delete
-                .find("Call un.ReadZenCanvasIndexServiceOwnership")
-                .unwrap()
-                < un_delete.find("sc.exe\" delete").unwrap()
-        );
-        assert!(un_delete.contains("$ZC_INDEX_SERVICE_OWNERSHIP != 1"));
+        assert_captured_service_delete(un_delete);
     }
 
     #[test]

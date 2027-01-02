@@ -74,6 +74,7 @@ pub(crate) enum OperationPrecondition<'a> {
     #[cfg(windows)]
     StreamCopy,
     ExpectedIdentity(crate::fs_safety::ExpectedFileIdentity),
+    SourceRetirement(crate::fs_safety::ExpectedFileIdentity, &'a OperationLogDto),
     TreeSync(&'a manual_transfer::tree_sync::Step),
     Duplicate(&'a crate::dedupe::review::DuplicateReview),
 }
@@ -98,6 +99,7 @@ pub(crate) fn execute_moves_with_precondition(
         Some(OperationPrecondition::ContinueCopy(..) | OperationPrecondition::StreamCopy)
     );
     let mut image_copy = None;
+    let mut retirement = None;
     let (duplicate_review, expected_identity) = match precondition {
         Some(OperationPrecondition::ImageCopy(runtime, plan)) => {
             let [op] = request.operations.as_slice() else {
@@ -147,6 +149,15 @@ pub(crate) fn execute_moves_with_precondition(
             (Some((db, review)), None)
         }
         Some(OperationPrecondition::ExpectedIdentity(identity)) => (None, Some(identity)),
+        Some(OperationPrecondition::SourceRetirement(identity, original)) => {
+            if !matches!(request.operations.as_slice(), [op] if op.operation_type == "permanent_delete")
+            {
+                return Err("recovery_action_unknown".into());
+            }
+            super::verify_retirement_target(original, &identity, &cancel_flag)?;
+            retirement = Some(original);
+            (None, Some(identity))
+        }
         None => (None, None),
     };
     let operations = request.operations.clone();
@@ -190,6 +201,25 @@ pub(crate) fn execute_moves_with_precondition(
         let prepared = prepared_operations
             .get_mut(&operation.id)
             .ok_or("operation_preview_stale")?;
+        // A Windows file Move needs content evidence even for historical
+        // namespace-only claims. Use PREPARED's digest only if it belongs to
+        // the exact object authorized by recovery.
+        #[cfg(windows)]
+        let expected_identity = if operation.operation_type == "move"
+            && expected_identity.full_hash.is_none()
+            && expected_identity.platform_volume_id.is_some()
+            && expected_identity.platform_file_id.is_some()
+            && prepared.fingerprint.full_hash.is_some()
+        {
+            let observed = expected_identity_from_fingerprint(&prepared.fingerprint);
+            if crate::fs_safety::identity::identity_matches(&expected_identity, &observed) {
+                observed
+            } else {
+                expected_identity
+            }
+        } else {
+            expected_identity
+        };
         prepared.fingerprint = super::FileIdentityFingerprint {
             size: expected_identity.size,
             modified_ns: expected_identity.modified_ns,
@@ -211,14 +241,41 @@ pub(crate) fn execute_moves_with_precondition(
             enable_range,
             prepared_operations: Some(&prepared_operations),
             journal_db: Some(db),
+            retirement,
             duplicate_review,
             image_copy,
         },
     );
 
+    // Child trash entries may be nested under a directory retired later in
+    // this merge. Validate their final binding while preserving the original
+    // path for reverse-order Restore. Never substitute the current file ID.
+    let retired_directories = operations
+        .iter()
+        .zip(&result.logs)
+        .filter(|(op, log)| {
+            op.operation_type == "move_empty_directory_to_trash"
+                && log.status == "success"
+                && log.source_platform_file_id.is_some()
+                && log.source_platform_file_id == log.target_platform_file_id
+                && log.source_platform_volume_id.is_some()
+                && log.source_platform_volume_id == log.target_platform_volume_id
+        })
+        .map(|(_, log)| {
+            (
+                PathBuf::from(&log.path_before),
+                PathBuf::from(&log.path_after),
+            )
+        })
+        .collect::<Vec<_>>();
     for (operation, log) in operations.iter().zip(result.logs.iter_mut()) {
         if let Some(prepared) = prepared_operations.get(&operation.id) {
-            apply_source_fingerprint(log, &prepared.fingerprint);
+            if log.status != "success"
+                || (!is_replacement_log(log)
+                    && !matches!(operation.operation_type.as_str(), "copy" | "duplicate"))
+            {
+                apply_source_fingerprint(log, &prepared.fingerprint);
+            }
             if let Some(claim_path) = prepared.claim_path.as_deref() {
                 log.source_claim_path
                     .get_or_insert_with(|| normalize_path(claim_path));
@@ -231,118 +288,34 @@ pub(crate) fn execute_moves_with_precondition(
             }
             continue;
         }
-        let identity_path = PathBuf::from(&log.path_after);
-        let moved_file = super::journal::bind_moved_file(log, &identity_path);
-        if log.status != "success" {
-            continue;
+        let mut identity_path = PathBuf::from(&log.path_after);
+        if operation.operation_type == "move_empty_directory_to_trash" {
+            for (parent, moved) in &retired_directories {
+                if let Ok(relative) = identity_path.strip_prefix(parent) {
+                    identity_path = moved.join(relative);
+                }
+            }
         }
-        if !(moved_file
-            || is_replacement_log(log)
-            || cfg!(windows) && matches!(operation.operation_type.as_str(), "copy" | "duplicate"))
-        {
-            if let Ok(target_fingerprint) =
-                file_operation_fingerprint(&identity_path, &operation.operation_type)
+        if super::journal::bind_moved_file(log, &identity_path) {
+            if log.status != "success" {
+                continue;
+            }
+            if matches!(operation.operation_type.as_str(), "copy" | "duplicate") {
+                log.can_restore = identity_path.is_file() || is_directory_copy_log(log);
+                log.can_undo = log.can_restore;
+                if !log.can_restore {
+                    super::journal::reject_publication(log);
+                    continue;
+                }
+            }
+            if matches!(
+                operation.operation_type.as_str(),
+                "move_to_trash" | "move_empty_directory_to_trash"
+            ) && identity_path.is_dir()
             {
-                apply_target_fingerprint(log, &target_fingerprint);
-                if matches!(
-                    operation.operation_type.as_str(),
-                    "move_to_trash" | "move_empty_directory_to_trash"
-                ) && identity_path
-                    .symlink_metadata()
-                    .is_ok_and(|metadata| metadata.is_dir())
-                {
-                    // Directory merges change the source namespace before it
-                    // is retired. Store the moved directory's current size
-                    // so History can verify the same object when restoring it.
-                    log.source_size = Some(target_fingerprint.size);
-                }
-            }
-        }
-        if operation.operation_type == "move"
-            && identity_path
-                .symlink_metadata()
-                .is_ok_and(|metadata| metadata.is_dir())
-        {
-            match crate::file_ops::manual_transfer::directory_tree_snapshot(&identity_path)
-                .and_then(|tree| {
-                    crate::file_ops::manual_transfer::encode_directory_tree_journal_fingerprint(
-                        &tree,
-                    )
-                    .ok_or_else(|| "directory tree fingerprint encoding failed".into())
-                }) {
-                Ok(tree) => log.target_full_hash = Some(tree),
-                Err(error) => {
-                    log.status = "manual_review".to_string();
-                    log.can_undo = false;
-                    log.can_restore = false;
-                    log.operation_phase = "target_committed".to_string();
-                    log.error_message = Some(format!(
-                        "target_committed_identity_unreadable: directory tree proof could not be captured: {error}"
-                    ));
-                }
-            }
-        }
-        if matches!(operation.operation_type.as_str(), "copy" | "duplicate") {
-            let target = Path::new(&log.path_after);
-            match file_namespace_fingerprint(target) {
-                Ok(identity) => {
-                    // Finalization runs after the entire batch, possibly after
-                    // another task ran while paused. A replacement at the same
-                    // path must never become the object owned by Copy Undo.
-                    if cfg!(windows)
-                        && log.source_full_hash.is_some()
-                        && (log.target_platform_file_id.is_none()
-                            || log.target_platform_volume_id.is_none()
-                            || identity.platform_file_id != log.target_platform_file_id
-                            || identity.platform_volume_id != log.target_platform_volume_id)
-                    {
-                        log.status = "manual_review".into();
-                        log.can_undo = false;
-                        log.can_restore = false;
-                        log.operation_phase = "target_committed".into();
-                        log.error_message = Some("Copied destination identity changed or could not be verified before batch completion.".into());
-                        continue;
-                    }
-                    log.source_size = Some(identity.size);
-                    log.source_modified_ns = identity.modified_ns.map(|value| value.to_string());
-                    log.source_platform_file_id = identity.platform_file_id;
-                    log.source_platform_volume_id = identity.platform_volume_id;
-                    if target.is_dir() {
-                        match crate::file_ops::manual_transfer::directory_tree_snapshot(target)
-                            .and_then(|tree| {
-                                crate::file_ops::manual_transfer::encode_directory_tree_journal_fingerprint(&tree)
-                                    .ok_or_else(|| "directory tree fingerprint encoding failed".into())
-                            })
-                        {
-                            Ok(tree) => log.target_full_hash = Some(tree),
-                            Err(error) => {
-                                log.status = "manual_review".into();
-                                log.error_message = Some(format!(
-                                    "target_committed_identity_unreadable: copied directory proof could not be captured: {error}"
-                                ));
-                            }
-                        }
-                    }
-                    log.can_restore = log.source_platform_file_id.is_some()
-                        && log.source_platform_volume_id.is_some()
-                        && (target.is_file()
-                            || crate::file_ops::manual_transfer::directory_tree_journal_fingerprint(
-                                log.target_full_hash.as_deref(),
-                            )
-                            .is_some());
-                    log.can_undo = log.can_restore;
-                    if !log.can_restore {
-                        log.restore_error = Some("Copied target identity is unavailable.".into());
-                    }
-                }
-                Err(error) => {
-                    log.status = "manual_review".into();
-                    log.can_undo = false;
-                    log.can_restore = false;
-                    log.error_message = Some(format!(
-                        "target_committed_identity_unreadable: copied target identity could not be captured: {error}"
-                    ));
-                }
+                log.source_size = file_namespace_fingerprint(&identity_path)
+                    .ok()
+                    .map(|v| v.size);
             }
         }
         if is_replacement_log(log) {
@@ -447,6 +420,7 @@ pub(crate) fn execute_moves_core_with_progress_and_app_data(
             enable_range: false,
             prepared_operations: None,
             journal_db: None,
+            retirement: None,
             duplicate_review: None,
             image_copy: None,
         },
@@ -459,6 +433,7 @@ pub(crate) struct OperationPersistenceContext<'a> {
     enable_range: bool,
     prepared_operations: Option<&'a std::collections::HashMap<String, PreparedOperation>>,
     journal_db: Option<&'a Database>,
+    retirement: Option<&'a OperationLogDto>,
     duplicate_review: Option<(&'a Database, &'a crate::dedupe::review::DuplicateReview)>,
 }
 
@@ -500,6 +475,21 @@ fn execute_moves_core_with_identity(
             let mut observed_phase = None;
             let mut phase_observer = |event: crate::fs_safety::FileOperationEvent| {
                 match event {
+                    crate::fs_safety::FileOperationEvent::Published(receipt) => {
+                        if let Some(log) = phase_log.borrow_mut().as_mut() {
+                            if log.operation_type == "replace" {
+                                super::journal::bind_replacement_receipt(log, &receipt);
+                                if let Some(db) = journal_db {
+                                    db.update_operation_phase(log).map_err(|_| crate::fs_safety::AtomicMoveError::TargetCommittedDurabilityUnknown)?;
+                                }
+                            } else if !is_copy_replacement_log(log) {
+                                super::journal::bind_publication(log, &receipt)?;
+                                if let Some(db) = journal_db {
+                                    db.update_operation_phase(log).map_err(|_| crate::fs_safety::AtomicMoveError::TargetCommittedDurabilityUnknown)?;
+                                }
+                            }
+                        }
+                    }
                     crate::fs_safety::FileOperationEvent::ReplacementPrepared {
                         source,
                         backup,
@@ -557,6 +547,18 @@ fn execute_moves_core_with_identity(
                         *log = next;
                     }
                     crate::fs_safety::FileOperationEvent::Phase(phase) => {
+                        // The macOS quarantine can still return the claim to its
+                        // owner at this point. Never treat a later phase as reversible.
+                        if let Some(parent) =
+                            persistence.retirement.filter(|_| phase == "source_claimed")
+                        {
+                            let source = expected_identity
+                                .as_ref()
+                                .ok_or(crate::fs_safety::AtomicMoveError::UnsafePath)?;
+                            super::verify_retirement_target(parent, source, &cancel_flag).map_err(
+                                |_| crate::fs_safety::AtomicMoveError::TargetIdentityChanged,
+                            )?;
+                        }
                         observed_phase = Some(phase.clone());
                         if let Some(db) = journal_db {
                             let mut phase_log = phase_log.borrow_mut();
@@ -574,48 +576,6 @@ fn execute_moves_core_with_identity(
                                 // transaction succeeds.
                                 log.status = "pending".to_string();
                                 log.error_message = None;
-                                // Keep the original source proof until the batch commits.
-                                // A completed file also needs its published object ID so
-                                // restart never adopts an equal-content replacement.
-                                if phase == "completed"
-                                    && matches!(
-                                        operation.operation_type.as_str(),
-                                        "copy" | "duplicate"
-                                    )
-                                    && log.source_full_hash.is_some()
-                                {
-                                    if let Ok(identity) =
-                                        file_namespace_fingerprint(Path::new(&log.path_after))
-                                    {
-                                        apply_target_fingerprint(log, &identity);
-                                    }
-                                }
-                                if operation.operation_type == "move"
-                                    && phase == "target_committed"
-                                    && Path::new(&log.path_after)
-                                        .symlink_metadata()
-                                        .is_ok_and(|metadata| metadata.is_dir())
-                                {
-                                    let target = PathBuf::from(&log.path_after);
-                                    let fingerprint =
-                                        file_operation_fingerprint(&target, "move").map_err(|_| {
-                                            crate::fs_safety::AtomicMoveError::TargetCommittedDurabilityUnknown
-                                        })?;
-                                    apply_target_fingerprint(log, &fingerprint);
-                                    let tree = crate::file_ops::manual_transfer::directory_tree_snapshot(
-                                        &target,
-                                    )
-                                    .and_then(|tree| {
-                                        crate::file_ops::manual_transfer::encode_directory_tree_journal_fingerprint(
-                                            &tree,
-                                        )
-                                        .ok_or_else(|| "directory tree fingerprint encoding failed".into())
-                                    })
-                                    .map_err(|_| {
-                                        crate::fs_safety::AtomicMoveError::TargetCommittedDurabilityUnknown
-                                    })?;
-                                    log.target_full_hash = Some(tree);
-                                }
                                 crate::file_ops::measure_native_qa_copy_phase(
                                     "journal_phase_write",
                                     || {

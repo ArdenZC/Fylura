@@ -78,6 +78,7 @@ pub(crate) fn restore_moves_with_persistence_with_app_data(
         #[cfg(test)]
         let _sample = super::rename_probe::item(index);
         let mut phase_log = log.clone();
+        let mut publications = Vec::with_capacity(2);
         let mut phase_observer =
             |event: crate::fs_safety::FileOperationEvent| {
                 let phase = match event {
@@ -89,6 +90,15 @@ pub(crate) fn restore_moves_with_persistence_with_app_data(
                     #[cfg(windows)]
                     crate::fs_safety::FileOperationEvent::DurableRange(_) => {
                         return Err(crate::fs_safety::AtomicMoveError::UnsafePath)
+                    }
+                    crate::fs_safety::FileOperationEvent::Published(receipt) => {
+                        if publications.len() == 2 {
+                            return Err(
+                                crate::fs_safety::AtomicMoveError::TargetCommittedIdentityMismatch,
+                            );
+                        }
+                        publications.push(*receipt);
+                        return Ok(());
                     }
                     crate::fs_safety::FileOperationEvent::Phase(phase) => phase,
                     crate::fs_safety::FileOperationEvent::Progress(progress) => {
@@ -110,26 +120,8 @@ pub(crate) fn restore_moves_with_persistence_with_app_data(
                 phase_log.restore_phase = phase.to_string();
                 phase_log.restore_status = "pending".to_string();
                 phase_log.restore_error = None;
-                if phase == "target_committed" && super::is_directory_move_log(&phase_log) {
-                    let restored_target = Path::new(&phase_log.path_before);
-                    let tree = crate::file_ops::manual_transfer::directory_tree_snapshot(
-                        restored_target,
-                    )
-                    .and_then(|tree| {
-                        crate::file_ops::manual_transfer::encode_directory_tree_journal_fingerprint(
-                            &tree,
-                        )
-                        .ok_or_else(|| "directory tree fingerprint encoding failed".into())
-                    })
-                    .map_err(|_| {
-                        crate::fs_safety::AtomicMoveError::TargetCommittedDurabilityUnknown
-                    })?;
-                    // `target_full_hash` stores the tree currently published
-                    // at the original path. Replacing this proof at the
-                    // restore commit boundary lets restart recovery identify
-                    // the restored object without reusing an old preview.
-                    phase_log.target_full_hash = Some(tree);
-                }
+                // A phase may precede publication verification. Keep the forward
+                // tree and the planned claim intact for restart reconciliation.
                 db.update_operation_restore_phase(&phase_log)
                     .map_err(|error| {
                         if matches!(
@@ -176,7 +168,7 @@ pub(crate) fn restore_moves_with_persistence_with_app_data(
         #[cfg(test)]
         let _probe_filesystem =
             crate::file_ops::rename_probe::span(crate::file_ops::rename_probe::Phase::Filesystem);
-        let result = if is_operation_cancelled(&cancel_flag) {
+        let mut result = if is_operation_cancelled(&cancel_flag) {
             mark_restore_canceled(log)
         } else if is_copy_operation_log(log) {
             restore_copy_operation_with_persistence(
@@ -195,8 +187,25 @@ pub(crate) fn restore_moves_with_persistence_with_app_data(
         };
         #[cfg(test)]
         drop(_probe_filesystem);
+        // A helper error is based on the prepared row. Preserve the observed
+        // phase and claim, which may hold the only surviving object.
+        if result.restore_status == "manual_review"
+            && result.restore_claim_path.is_none()
+            && restore_phase_requires_recovery(&phase_log.restore_phase)
+        {
+            // An individual leg can complete before a replacement fails.
+            if phase_log.restore_phase == "completed" {
+                phase_log.restore_phase = "target_committed".into();
+            }
+            result = mark_restore_manual_review(
+                &phase_log,
+                result.restore_error.unwrap_or_else(|| {
+                    "restore_pending_reconciliation: preserve the active restore claim".into()
+                }),
+            );
+        }
         let result = if result.restore_status == "restored" {
-            if let Err(failure) = operation_restore_final_identity_check(&result) {
+            if let Err(failure) = verify_restore_publications(&result, Some(&publications)) {
                 let mut review = result;
                 review.restored_at = None;
                 set_restore_manual_review(
@@ -212,7 +221,7 @@ pub(crate) fn restore_moves_with_persistence_with_app_data(
                 failed += 1;
                 review
             } else {
-                match db.finalize_successful_operation_restore(&result) {
+                match db.finalize_restore_with_publications(&result, Some(&publications)) {
                     Ok(()) => {
                         restored += 1;
                         let mut finalized = result;
@@ -355,6 +364,12 @@ pub(crate) fn restore_operation_log_with_observer(
     if log.path_before.trim().is_empty() || log.path_after.trim().is_empty() {
         return mark_restore_failed(log, "Restore metadata is incomplete.");
     }
+    if restore_source_binding(log).is_none() {
+        return mark_restore_manual_review(
+            log,
+            "restore_source_identity_unreadable: the journal cannot bind the restore source to a physical object.",
+        );
+    }
     if let Err(error) = verify_directory_restore_tree(log, Path::new(&log.path_after)) {
         return mark_restore_manual_review(log, error);
     }
@@ -437,6 +452,8 @@ pub(crate) fn restore_operation_log_with_observer(
 
     let mut restored = log.clone();
     if restore_directory_move {
+        // An observation for the live result only. This never replaces the
+        // journal's forward proof and cannot authorize a recovered restore.
         let tree = match crate::file_ops::manual_transfer::directory_tree_snapshot(&target)
             .and_then(|tree| {
                 crate::file_ops::manual_transfer::encode_directory_tree_journal_fingerprint(
@@ -464,6 +481,50 @@ pub(crate) fn restore_operation_log_with_observer(
     restored.restore_error = None;
     restored.restore_phase = "completed".to_string();
     restored
+}
+
+// Each attempt has a unique prepared claim path, persisted before touching the
+// copied object. Derive the linkage without using a path as object identity.
+pub(crate) fn copy_undo_batch_id(log: &OperationLogDto) -> Result<String, String> {
+    let claim = log
+        .restore_claim_path
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .ok_or("Copy Undo has no durable attempt")?;
+    let mut key = blake3::Hasher::new();
+    key.update(log.id.as_bytes());
+    key.update(&[0]);
+    key.update(claim.as_bytes());
+    Ok(format!("copy-undo-{}", key.finalize().to_hex()))
+}
+
+pub(crate) fn verify_copy_undo_child(
+    log: &OperationLogDto,
+    batch: &OperationLogBatchDto,
+) -> Result<(), String> {
+    let [child] = batch.logs.as_slice() else {
+        return Err("Copy Undo requires one Safe Trash operation".into());
+    };
+    if !batch.is_complete
+        || batch.batch_id != copy_undo_batch_id(log)?
+        || child.operation_type != "move_to_trash"
+        || child.status != "success"
+        || child.operation_phase != "completed"
+        || child.restore_status != "not_restored"
+        || child.path_before != log.path_after
+        || child.source_platform_volume_id.is_none()
+        || child.source_platform_file_id.is_none()
+        || child.source_platform_volume_id != log.source_platform_volume_id
+        || child.source_platform_file_id != log.source_platform_file_id
+        || child.target_platform_volume_id.is_none()
+        || child.target_platform_file_id.is_none()
+        || journal_target_identity_matches(child, Path::new(&child.path_after)) != Ok(true)
+    {
+        return Err(
+            "Copy Undo could not verify its committed Safe Trash journal and object".into(),
+        );
+    }
+    Ok(())
 }
 
 fn restore_copy_operation_with_persistence(
@@ -525,6 +586,10 @@ fn restore_copy_operation_with_persistence(
             );
         }
     }
+    let child_batch = match copy_undo_batch_id(log) {
+        Ok(id) => id,
+        Err(error) => return mark_restore_manual_review(log, error),
+    };
     let trash_result = execute_moves_with_precondition(
         db,
         ExecuteMovesRequest {
@@ -533,7 +598,7 @@ fn restore_copy_operation_with_persistence(
         Arc::clone(cancel_flag),
         &NoopOperationProgressEmitter,
         app_data_dir.map(Path::to_path_buf),
-        None,
+        Some(child_batch.clone()),
         Some(OperationPrecondition::ExpectedIdentity(
             expected_copy_identity,
         )),
@@ -590,7 +655,17 @@ fn restore_copy_operation_with_persistence(
             )
         }
     };
-    let _safe_trash_target = trash_log.path_after.clone();
+    if !db.get_operation_batch(&child_batch).is_ok_and(|batch| {
+        batch.is_some_and(|batch| {
+            batch.logs.first().is_some_and(|row| row.id == trash_log.id)
+                && verify_copy_undo_child(log, &batch).is_ok()
+        })
+    }) {
+        return mark_restore_manual_review(
+            log,
+            "Copy Undo could not confirm the linked Safe Trash commit.",
+        );
+    }
     if let Some(observer) = phase_observer.as_deref_mut() {
         if observer(crate::fs_safety::FileOperationEvent::Phase(
             "target_committed".into(),
@@ -606,26 +681,16 @@ fn restore_copy_operation_with_persistence(
 
     if is_copy_replacement_log(log) {
         let backup = replacement_backup_path_for_log(log);
-        if let Err(failure) = replacement_backup_identity_result(log, &backup) {
-            return mark_restore_manual_review(log, failure.message());
-        }
+        let backup_identity = match verified_replacement_backup_identity(log, &backup) {
+            Ok(identity) => identity,
+            Err(failure) => return mark_restore_manual_review(log, failure.message()),
+        };
         if std::fs::symlink_metadata(&log.path_after).is_ok() {
             return mark_restore_manual_review(
                 log,
                 "The old destination cannot be restored because a new item now occupies its path.",
             );
         }
-        let backup_identity =
-            match crate::fs_safety::capture_namespace_identity(&backup, Some(cancel_flag.as_ref()))
-            {
-                Ok(identity) => identity,
-                Err(error) => {
-                    return mark_restore_manual_review(
-                        log,
-                        format!("Replacement backup could not be verified: {error}"),
-                    )
-                }
-            };
         let backup_claim = match plan_restore_claim_path(&backup, &format!("{}-backup", log.id)) {
             Ok(path) => path,
             Err(error) => return mark_restore_manual_review(log, error),
@@ -719,20 +784,9 @@ fn restore_replacement_operation_log_with_observer(
     if let Err(error) = ensure_general_file_operation_allowed(&backup) {
         return mark_restore_failed(log, error);
     }
-    if let Err(failure) = replacement_backup_identity_result(log, &backup) {
-        return mark_restore_manual_review(log, failure.message());
-    }
-    let backup_identity = match crate::fs_safety::capture_namespace_identity(&backup, cancel_flag)
-    {
+    let backup_identity = match verified_replacement_backup_identity(log, &backup) {
         Ok(identity) => identity,
-        Err(error) => {
-            return mark_restore_manual_review(
-                log,
-                format!(
-                    "target_committed_identity_unreadable: replacement backup identity could not be captured: {error}"
-                ),
-            )
-        }
+        Err(failure) => return mark_restore_manual_review(log, failure.message()),
     };
     let backup_claim_path = match plan_restore_claim_path(&backup, &format!("{}-backup", log.id)) {
         Ok(path) => path,

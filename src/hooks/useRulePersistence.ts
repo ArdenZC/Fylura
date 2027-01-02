@@ -8,8 +8,7 @@ import type { Rule, RuleDraftV2 } from "../types/domain";
 interface UseRulePersistenceOptions {
   enabled?: boolean;
   isDatabaseReady: boolean;
-  hydrateUserRulesFromSQLite: (sqliteRules: Rule[], replaceUserRuleIds?: string[]) => void;
-  onCatalogRevision?: (revision: number) => void;
+  hydrateUserRulesFromSQLite: (sqliteRules: Rule[], catalogRevision: number) => void;
   onError: (message: string) => void;
   formatSyncError: () => string;
 }
@@ -18,7 +17,6 @@ export function useRulePersistence({
   enabled = true,
   isDatabaseReady,
   hydrateUserRulesFromSQLite,
-  onCatalogRevision,
   onError,
   formatSyncError
 }: UseRulePersistenceOptions) {
@@ -32,13 +30,16 @@ export function useRulePersistence({
 
     async function hydrateRules() {
       try {
-        const [sqliteRules, catalog] = await Promise.all([
-          tauriApi.listUserRulesV2(),
-          tauriApi.getRuleCatalogState()
-        ]);
+        // Every repository write advances the monotonic catalog revision
+        // in the same SQLite transaction. Never publish a torn read.
+        const before = await tauriApi.getRuleCatalogState();
         if (cancelled) return;
-        hydrateUserRulesFromSQLite(sqliteRules);
-        onCatalogRevision?.(catalog.revision);
+        const sqliteRules = await tauriApi.listUserRulesV2();
+        if (cancelled) return;
+        const catalog = await tauriApi.getRuleCatalogState();
+        if (cancelled) return;
+        if (before.revision !== catalog.revision) throw Error("rule_catalog_revision_conflict");
+        hydrateUserRulesFromSQLite(sqliteRules, catalog.revision);
         hasHydrated.current = true;
       } catch {
         if (!cancelled) {
@@ -59,7 +60,6 @@ export function useRulePersistence({
     formatSyncError,
     hydrateUserRulesFromSQLite,
     isDatabaseReady,
-    onCatalogRevision,
     onError,
     retryAttempt
   ]);
@@ -72,13 +72,11 @@ export function useRuntimeRules(t: Translator, isSearchMode: boolean) {
   const removeUserRule = useRulesStore((state) => state.removeUserRule);
   const hydrateUserRulesFromSQLite = useRulesStore((state) => state.hydrateUserRulesFromSQLite);
   const catalogRevision = useRulesStore((state) => state.catalogRevision);
-  const setCatalogRevision = useRulesStore((state) => state.setCatalogRevision);
   const formatRuleSyncError = useCallback(() => t("ruleSyncFailed"), [t]);
   useRulePersistence({
     enabled: !isSearchMode,
     isDatabaseReady: true,
     hydrateUserRulesFromSQLite,
-    onCatalogRevision: setCatalogRevision,
     onError: showError,
     formatSyncError: formatRuleSyncError
   });

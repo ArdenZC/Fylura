@@ -564,7 +564,9 @@ impl Database {
                 claim_full_hash = ?9,
                 target_platform_file_id = ?10,
                 target_platform_volume_id = ?11,
-                target_full_hash = ?12
+                target_full_hash = ?12,
+                source_platform_file_id = CASE WHEN operation_type='replace' THEN ?14 ELSE source_platform_file_id END,
+                source_platform_volume_id = CASE WHEN operation_type='replace' THEN ?15 ELSE source_platform_volume_id END
             WHERE id = ?1 AND status = 'pending' AND operation_type = ?13
             "#,
             params![
@@ -580,7 +582,9 @@ impl Database {
                 log.target_platform_file_id,
                 log.target_platform_volume_id,
                 log.target_full_hash,
-                log.operation_type
+                log.operation_type,
+                log.source_platform_file_id,
+                log.source_platform_volume_id
             ],
         )?;
         if updated != 1 {
@@ -637,33 +641,38 @@ impl Database {
             crate::file_ops::rename_probe::span(crate::file_ops::rename_probe::Phase::Journal);
 
         let conn = self.journal_conn()?;
-        conn.execute(
+        // Phase notifications are not publication receipts. In particular a
+        // copy-commit cannot overwrite the claim identity prepared before I/O.
+        let updated = conn.execute(
             r#"
             UPDATE operation_logs
-            SET restore_status = ?2,
-                restore_phase = ?3,
-                restore_error = ?4,
-                restore_claim_path = ?5,
-                restore_claim_created_at = ?6,
-                restore_claim_platform_file_id = ?7,
-                restore_claim_platform_volume_id = ?8,
-                restore_claim_full_hash = ?9,
-                target_full_hash = ?10
-            WHERE id = ?1
+            SET restore_phase = ?2, restore_error = ?3
+            WHERE id = ?1 AND restore_status = 'pending'
+              AND target_full_hash IS ?4
+              AND restore_claim_path IS ?5
+              AND restore_claim_created_at IS ?6
+              AND restore_claim_platform_file_id IS ?7
+              AND restore_claim_platform_volume_id IS ?8
+              AND restore_claim_full_hash IS ?9
             "#,
             params![
                 log.id,
-                log.restore_status,
                 log.restore_phase,
                 log.restore_error,
+                log.target_full_hash,
                 log.restore_claim_path,
                 log.restore_claim_created_at,
                 log.restore_claim_platform_file_id,
                 log.restore_claim_platform_volume_id,
                 log.restore_claim_full_hash,
-                log.target_full_hash
             ],
         )?;
+        if updated != 1 {
+            return Err(DbError::Validation(format!(
+                "Restore claim changed before phase update: {}",
+                log.id
+            )));
+        }
         Ok(())
     }
 
@@ -957,6 +966,19 @@ const OPERATION_LOG_SELECT_BY_ID: &str = concat!(
     "target_platform_volume_id, claim_platform_volume_id, restore_claim_platform_volume_id ",
     "FROM operation_logs WHERE id = ?1"
 );
+
+pub(super) fn validate_copy_undo_child_tx(
+    conn: &rusqlite::Connection,
+    log: &OperationLogDto,
+) -> Result<(), DbError> {
+    if crate::file_ops::is_copy_operation_log(log) {
+        let id = crate::file_ops::copy_undo_batch_id(log).map_err(DbError::Validation)?;
+        let batch = operation_batch_from_connection(conn, &id)?
+            .ok_or_else(|| DbError::Validation("Copy Undo Safe Trash journal is missing".into()))?;
+        crate::file_ops::verify_copy_undo_child(log, &batch).map_err(DbError::Validation)?;
+    }
+    Ok(())
+}
 
 fn operation_batch_from_connection(
     conn: &rusqlite::Connection,

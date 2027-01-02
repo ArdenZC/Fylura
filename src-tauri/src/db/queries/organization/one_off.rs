@@ -730,10 +730,22 @@ impl Database {
         Ok(plan)
     }
 
+    #[cfg(test)]
     pub(crate) fn analyze_one_off_organization_plan(
         &self,
         request: AnalyzeOrganizationPlanItemsRequest,
     ) -> Result<AnalyzeOrganizationPlanItemsResult, DbError> {
+        self.analyze_one_off_cancellable(request, &|| false)
+    }
+
+    pub(crate) fn analyze_one_off_cancellable(
+        &self,
+        request: AnalyzeOrganizationPlanItemsRequest,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<AnalyzeOrganizationPlanItemsResult, DbError> {
+        if cancelled() {
+            return Err(validation("one_off_ai_cancelled"));
+        }
         if !request.one_off_consent {
             return Err(validation("one_off_ai_metadata_consent_required"));
         }
@@ -752,7 +764,8 @@ impl Database {
             provider.as_ref(),
             &settings,
             &ready.binding_fingerprint,
-            || provider_readiness_is_current(self, &ready.binding_fingerprint),
+            || !cancelled() && provider_readiness_is_current(self, &ready.binding_fingerprint),
+            cancelled,
         )
     }
 
@@ -763,6 +776,7 @@ impl Database {
         settings: &crate::ai::settings::AISettings,
         policy: &str,
         policy_is_current: impl Fn() -> bool,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<AnalyzeOrganizationPlanItemsResult, DbError> {
         if request.item_ids.len() > 1 {
             return Err(validation("one_off_ai_one_item_per_request"));
@@ -812,27 +826,30 @@ impl Database {
             "isDirectory": false,
         });
         let result = provider
-            .chat_json(AIChatRequest {
-                messages: vec![
-                    AIChatMessage {
-                        role: "system".into(),
-                        content: ONE_OFF_PROMPT.into(),
+            .chat_json_with_cancellation(
+                AIChatRequest {
+                    messages: vec![
+                        AIChatMessage {
+                            role: "system".into(),
+                            content: ONE_OFF_PROMPT.into(),
+                        },
+                        AIChatMessage {
+                            role: "user".into(),
+                            content: facts.to_string(),
+                        },
+                    ],
+                    model: settings.model.clone(),
+                    temperature: settings.temperature,
+                    max_tokens: settings.max_tokens.min(1024),
+                    force_json: true,
+                    provider_options: AIProviderOptions {
+                        enable_thinking: Some(false),
+                        use_response_format: Some(true),
+                        ..Default::default()
                     },
-                    AIChatMessage {
-                        role: "user".into(),
-                        content: facts.to_string(),
-                    },
-                ],
-                model: settings.model.clone(),
-                temperature: settings.temperature,
-                max_tokens: settings.max_tokens.min(1024),
-                force_json: true,
-                provider_options: AIProviderOptions {
-                    enable_thinking: Some(false),
-                    use_response_format: Some(true),
-                    ..Default::default()
                 },
-            })
+                cancelled,
+            )
             .map_err(|_| "one_off_ai_provider_failed".to_string())
             .and_then(|raw| {
                 SemanticAssessmentV1::parse_provider_response(

@@ -130,10 +130,20 @@ pub(super) fn read<R: Read + Seek>(
         }
         let title = parsed
             .and_then(|doc| {
-                for image in doc.descendants().filter(|&el| tag(el) == "img").take(32) {
+                for (index, image) in doc.descendants().filter(|&el| tag(el) == "img").enumerate() {
                     let Some(src) = attr(image, "src").filter(|s| s.len() <= 512) else {
+                        partial = true;
                         continue;
                     };
+                    // PageReader reuses a chapter's bindings by exact src. Beyond
+                    // the display budget only check for an unbound reference.
+                    if index >= 32 {
+                        if !images.contains_key(src) {
+                            partial = true;
+                            break;
+                        }
+                        continue;
+                    }
                     let Some(key) = target(&path, src).filter(|s| illustrations.contains(s)) else {
                         partial = true;
                         continue;

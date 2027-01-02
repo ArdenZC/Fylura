@@ -114,17 +114,23 @@ impl Database {
                 run.scope_fingerprint = fingerprint.clone();
                 let revision = current_library_revision(&tx)?;
                 run.library_snapshot_revision = Some(revision);
-                let outstanding: Option<(Option<String>, String)> = if cause.is_some() {
-                    tx.query_row("SELECT plan.status,run.result_plan_id FROM automation_runs run LEFT JOIN organization_plans plan ON plan.id=run.result_plan_id WHERE run.intent_id=?1 AND run.result_plan_id IS NOT NULL ORDER BY run.created_at DESC,run.rowid DESC LIMIT 1",[&intent.id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?
+                // A newer manual run can finish while an older plan still
+                // owns pending work. Filter on live plan state before LIMIT.
+                let outstanding: Option<String> = if cause.is_some() {
+                    tx.query_row(
+                        "SELECT plan.id FROM automation_runs run
+                         JOIN organization_plans plan ON plan.id = run.result_plan_id
+                         WHERE run.intent_id = ?1
+                           AND (plan.status IN ('draft','building','ready','executing','partially_completed','stale')
+                                OR plan.active_execution_id IS NOT NULL OR plan.active_operation_batch_id IS NOT NULL)
+                         ORDER BY run.created_at DESC, run.rowid DESC LIMIT 1",
+                        [&intent.id],
+                        |row| row.get(0),
+                    ).optional()?
                 } else {
                     None
                 };
-                if let Some((Some(status), plan_id)) = outstanding.filter(|(status, _)| {
-                    status
-                        .as_deref()
-                        .is_some_and(|s| matches!(s, "draft" | "building" | "ready" | "executing"))
-                }) {
-                    let _ = status;
+                if let Some(plan_id) = outstanding {
                     run.result_plan_id = Some(plan_id);
                     run.error_code = Some("automation_review_pending".into());
                 } else {

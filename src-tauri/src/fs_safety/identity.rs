@@ -106,6 +106,7 @@ pub fn capture_identity(
     if is_cancelled(cancel) {
         return Err(IdentityError::Cancelled);
     }
+    #[cfg(windows)]
     let metadata = fs::symlink_metadata(path).map_err(|error| {
         if error.kind() == io::ErrorKind::NotFound {
             IdentityError::SourceMissing
@@ -113,6 +114,17 @@ pub fn capture_identity(
             IdentityError::Io(error)
         }
     })?;
+    #[cfg(not(windows))]
+    let (metadata, expected) =
+        super::physical::capture_library_observation(path).map_err(|error| {
+            use super::physical::PhysicalIdentityError as P;
+            match error {
+                P::Missing => IdentityError::SourceMissing,
+                P::UnsupportedLink => IdentityError::Symlink,
+                P::UnsupportedType => IdentityError::UnsupportedFileType,
+                P::Io(error) => IdentityError::Io(error),
+            }
+        })?;
     let (size, sample_hash, full_hash) = if metadata.is_file() {
         #[cfg(windows)]
         {
@@ -120,7 +132,12 @@ pub fn capture_identity(
             return capture_identity_from_handle(&handle, path, cancel);
         }
         #[cfg(not(windows))]
-        hash_file(path, metadata.len(), cancel)?
+        with_hash_file(path, |file| {
+            super::physical::verify_content_handle(path, &file, &expected)?;
+            let hashes = hash_file_reader(file.try_clone()?, metadata.len(), cancel)?;
+            super::physical::verify_content_handle(path, &file, &expected)?;
+            Ok(hashes)
+        })?
     } else if metadata.is_dir() {
         hash_directory(path, cancel)?
     } else {
@@ -313,15 +330,6 @@ pub fn ensure_supported_entry(path: &Path) -> Result<(), IdentityError> {
     Ok(())
 }
 
-#[cfg(not(windows))]
-fn hash_file(
-    path: &Path,
-    size: u64,
-    cancel: Option<&AtomicBool>,
-) -> Result<(u64, String, String), IdentityError> {
-    with_hash_file(path, |file| hash_file_reader(file, size, cancel))
-}
-
 // Share the same platform-specific opening and materialization checks for
 // ordinary identity capture and bounded, full-hash-only comparisons.
 fn with_hash_file<T>(
@@ -425,7 +433,6 @@ pub(crate) fn bounded_file_hash(
     ensure_supported_entry(path)?;
     let size = expected.size;
     with_hash_file(path, |mut file| {
-        #[cfg(windows)]
         super::physical::verify_content_handle(path, &file, expected)?;
         let before = file.metadata()?;
         if !before.is_file() || before.len() != size {
@@ -453,7 +460,6 @@ pub(crate) fn bounded_file_hash(
         if before.modified()? != after.modified()? || after.len() != size {
             return Err(io::Error::from(io::ErrorKind::InvalidData).into());
         }
-        #[cfg(windows)]
         super::physical::verify_content_handle(path, &file, expected)?;
         Ok(hasher.finalize().to_hex().to_string())
     })
@@ -1198,6 +1204,24 @@ mod tests {
         assert_eq!(first.sample_hash, second.sample_hash);
         assert_ne!(first.full_hash, second.full_hash);
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn bounded_hash_rejects_equal_bytes_with_a_replaced_file_id() {
+        let root = fixture("bounded-rebinding");
+        let path = root.join("input.txt");
+        let kept = root.join("kept.txt");
+        fs::write(&path, b"same").unwrap();
+        let expected = crate::fs_safety::capture_source_object_identity(&path).unwrap();
+        fs::rename(&path, &kept).unwrap();
+        fs::copy(&kept, &path).unwrap();
+        let mut stale = crate::fs_safety::capture_source_object_identity(&path).unwrap();
+        stale.platform_file_id = expected.platform_file_id;
+        stale.physical_key = expected.physical_key;
+        assert!(bounded_file_hash(&path, &stale, || false).is_err());
+        fs::remove_file(&path).unwrap();
+        fs::remove_file(&kept).unwrap();
+        fs::remove_dir(&root).unwrap();
     }
 
     #[test]

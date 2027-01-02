@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 
 type Revisions = BTreeMap<String, i64>;
 pub(super) const SETTLE_MILLISECONDS: i64 = 5_000;
+const SCOPE_TOO_LARGE: &str = "automation_trigger_scope_too_large";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct TriggerCause {
@@ -54,6 +55,32 @@ fn state(conn: &Connection, id: &str) -> Result<State, DbError> {
         consumed: serde_json::from_str(&consumed)?,
         claim: claim.map(|s| serde_json::from_str(&s)).transpose()?,
     })
+}
+
+// Only classify errors from reading this intent and its frozen state. The
+// repository wraps JSON decoding in a SQLite conversion error, unlike state().
+fn invalid_intent_data(error: &DbError) -> bool {
+    match error {
+        DbError::Json(error) => !error.is_io(),
+        DbError::Validation(code) => code == "automation_intent_not_found",
+        DbError::Sqlite(rusqlite::Error::FromSqlConversionFailure(
+            _,
+            rusqlite::types::Type::Text,
+            cause,
+        )) => cause
+            .downcast_ref::<serde_json::Error>()
+            .is_some_and(|error| !error.is_io()),
+        _ => false,
+    }
+}
+
+fn mark_trigger_error(conn: &Connection, id: &str, code: &str) -> Result<(), DbError> {
+    conn.execute(
+        "UPDATE automation_trigger_state SET last_error_code=?2
+         WHERE intent_id=?1 AND last_error_code IS NOT ?2",
+        params![id, code],
+    )?;
+    Ok(())
 }
 
 pub(super) fn apply_watcher_root_transitions(
@@ -129,7 +156,7 @@ fn roots(
 ) -> Result<(Revisions, bool, Option<&'static str>), DbError> {
     let scope = resolve_scope(conn, &intent.scope_query.scope)?;
     if scope.health.roots.len() > 128 {
-        return Err(invalid("automation_trigger_scope_too_large"));
+        return Err(invalid(SCOPE_TOO_LARGE));
     }
     let watched = crate::db::queries::scan::settings_owned_watcher_roots(conn)?
         .into_iter()
@@ -177,12 +204,15 @@ pub(super) fn rebuild(
     } else {
         None
     };
-    let (baseline, last_error_code) = if intent.trigger.kind == "managed_scope_change" {
-        let (revisions, _, error_code) = roots(conn, intent)?;
-        (revisions, error_code)
-    } else {
-        (Revisions::new(), None)
-    };
+    // Pausing discards the old claim even when the dynamic scope has grown
+    // past its limit. Enabling must validate the scope and baseline it anew.
+    let (baseline, last_error_code) =
+        if intent.enabled && intent.trigger.kind == "managed_scope_change" {
+            let (revisions, _, error_code) = roots(conn, intent)?;
+            (revisions, error_code)
+        } else {
+            (Revisions::new(), None)
+        };
     conn.execute("INSERT INTO automation_trigger_state(intent_id,intent_revision,next_due_at,consumed_root_revisions_json,last_error_code,updated_at) VALUES(?1,?2,?3,?4,?5,?6)",params![intent.id,intent.revision,next,serde_json::to_string(&baseline)?,last_error_code,now])?;
     Ok(())
 }
@@ -250,26 +280,25 @@ impl Database {
         let mut ready_retry: Option<(i64, TriggerCause)> = None;
         retries.0.retain(|id, _| ids.binary_search(id).is_ok());
         for id in ids {
-            let (intent, mut s) = match load_intent(&tx, &id)
-                .and_then(|intent| Ok((intent, state(&tx, &id)?)))
-            {
-                Ok((intent, s))
-                    if s.claim.as_ref().is_none_or(|claim| {
-                        claim.intent_id == id
-                            && claim.intent_revision == intent.revision
-                            && claim.kind == intent.trigger.kind
-                    }) =>
-                {
-                    (intent, s)
-                }
-                Ok(_) | Err(DbError::Json(_) | DbError::Validation(_)) => {
-                    // Isolate an unreadable intent or frozen cause without
-                    // clearing it or treating the occurrence as delivered.
-                    tx.execute("UPDATE automation_trigger_state SET last_error_code='automation_trigger_invalid' WHERE intent_id=?1 AND last_error_code IS NOT 'automation_trigger_invalid'",[&id])?;
-                    continue;
-                }
-                Err(error) => return Err(error),
-            };
+            let (intent, mut s) =
+                match load_intent(&tx, &id).and_then(|intent| Ok((intent, state(&tx, &id)?))) {
+                    Ok((intent, s))
+                        if s.claim.as_ref().is_none_or(|claim| {
+                            claim.intent_id == id
+                                && claim.intent_revision == intent.revision
+                                && claim.kind == intent.trigger.kind
+                        }) =>
+                    {
+                        (intent, s)
+                    }
+                    Err(error) if !invalid_intent_data(&error) => return Err(error),
+                    _ => {
+                        // Isolate an unreadable intent or frozen cause without
+                        // clearing it or treating the occurrence as delivered.
+                        mark_trigger_error(&tx, &id, "automation_trigger_invalid")?;
+                        continue;
+                    }
+                };
             if !retries
                 .0
                 .get(&id)
@@ -279,7 +308,15 @@ impl Database {
             }
             let mut error_code = None;
             if intent.trigger.kind == "managed_scope_change" {
-                let (observed, _, current_error) = roots(&tx, &intent)?;
+                let (observed, _, current_error) = match roots(&tx, &intent) {
+                    Err(DbError::Validation(code)) if code == SCOPE_TOO_LARGE => {
+                        // A dynamic scope can grow after its claim was frozen.
+                        // Keep its cursors intact until the scope fits again.
+                        mark_trigger_error(&tx, &id, SCOPE_TOO_LARGE)?;
+                        continue;
+                    }
+                    result => result?,
+                };
                 error_code = current_error;
                 s.consumed.retain(|id, _| observed.contains_key(id));
                 s.pending.retain(|id, _| observed.contains_key(id));
@@ -343,7 +380,15 @@ impl Database {
                 }
                 let (identity, context, next, root_revisions) = if intent.trigger.kind == "schedule"
                 {
-                    let latest = newest_due(&intent.trigger, now, due / 1000)?;
+                    let latest = match newest_due(&intent.trigger, now, due / 1000) {
+                        Err(DbError::Validation(code)) if code == "automation_timezone_invalid" => {
+                            // A saved zone can be unavailable on this host. Preserve
+                            // the occurrence and continue admitting other intents.
+                            mark_trigger_error(&tx, &id, &code)?;
+                            continue;
+                        }
+                        result => result?,
+                    };
                     let next = next_occurrence(&intent.trigger, now)?.instant;
                     (
                         latest.logical_local.clone(),

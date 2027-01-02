@@ -37,35 +37,45 @@ export function useLibraryQueryController({
   const visible = usePane()?.visible ?? true;
   const lastLoadedQuery = useRef("");
   const [librarySearch, setLibrarySearch] = useState(() => querySpec.text ?? "");
-  const [scopeReady, setScopeReady] = useState(false);
+  const [resolvedScope, setResolvedScope] = useState<string | null>(null);
+  const [scopeFailed, setScopeFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
   const debouncedSearchQuery = useDebouncedValue(librarySearch, 300);
   const pendingSavedViewQuerySignature = useRef<string | null>(null);
   const previousSelectionBoundary = useRef<{ querySpecSignature: string; activeViewId: string | null } | null>(null);
   const scopeSignature = `${legacyScope.kind}:${legacyScope.kind === "all" ? "" : `${legacyScope.roots.join("\n")}:${legacyScope.kind === "current_scan" ? legacyScope.scanSessionId ?? "" : ""}`}`;
+  const scopeReady = resolvedScope === scopeSignature;
   const querySpecSignature = JSON.stringify(querySpec);
   const isEmptyCurrentScanScope = legacyScope.kind === "current_scan" && legacyScope.roots.length === 0 && !legacyScope.scanSessionId;
 
   useEffect(() => {
     let cancelled = false;
-    setScopeReady(false);
+    setResolvedScope(null);
+    setScopeFailed(false);
     if (isEmptyCurrentScanScope) {
       lastLoadedQuery.current = "";
       clearResults();
-      setScopeReady(true);
+      clearSelection();
+      setQuerySpec({ ...useFileLibraryQueryStore.getState().spec, scope: { kind: "roots", scanRootIds: [] } });
+      setResolvedScope(scopeSignature);
       return () => { cancelled = true; };
     }
     void resolveLegacyLibraryScope(legacyScope).then((scope) => {
       if (cancelled) return;
       const current = useFileLibraryQueryStore.getState().spec;
       setQuerySpec({ ...current, scope });
-      setScopeReady(true);
+      setResolvedScope(scopeSignature);
     }).catch((error) => {
       if (cancelled) return;
-      setScopeReady(true);
+      lastLoadedQuery.current = "";
+      clearResults();
+      clearSelection();
+      setQuerySpec({ ...useFileLibraryQueryStore.getState().spec, scope: { kind: "roots", scanRootIds: [] } });
+      setScopeFailed(true);
       onError(error);
     });
     return () => { cancelled = true; };
-  }, [clearResults, isEmptyCurrentScanScope, legacyScope, onError, scopeSignature, setQuerySpec]);
+  }, [clearResults, clearSelection, isEmptyCurrentScanScope, legacyScope, onError, scopeSignature, setQuerySpec, retry, useFileLibraryQueryStore]);
 
   useEffect(() => {
     if (!visible || !scopeReady || isEmptyCurrentScanScope) return;
@@ -144,6 +154,8 @@ export function useLibraryQueryController({
     debouncedSearchQuery,
     setLibrarySearch,
     scopeReady,
+    scopeFailed,
+    retryScope: () => setRetry((attempt) => attempt + 1),
     isEmptyCurrentScanScope,
     querySpecSignature,
     updateFilters,

@@ -557,14 +557,24 @@ impl Database {
         let run = query_dedupe_run(&tx, run_id)?;
         if matches!(
             run.status.as_str(),
-            "completed" | "completed_with_warnings" | "cancelled" | "failed" | "interrupted"
+            "cancelling"
+                | "completed"
+                | "completed_with_warnings"
+                | "cancelled"
+                | "failed"
+                | "interrupted"
         ) {
             tx.commit()?;
             return Ok(run);
         }
         let now = current_unix_seconds();
+        // A queued run has no worker responsible for acknowledging cancellation.
         let changed = tx.execute(
-            "UPDATE dedupe_runs SET status = 'cancelling', cancel_requested = 1, revision = revision + 1, updated_at = ?1 WHERE id = ?2 AND revision = ?3 AND status IN ('queued', 'running', 'cancelling')",
+            "UPDATE dedupe_runs SET status = CASE WHEN status='queued' THEN 'cancelled' ELSE 'cancelling' END,
+                phase = CASE WHEN status='queued' THEN 'completed' ELSE phase END,
+                finished_at = CASE WHEN status='queued' THEN ?1 ELSE finished_at END,
+                cancel_requested = 1, revision = revision + 1, updated_at = ?1
+             WHERE id = ?2 AND revision = ?3 AND status IN ('queued','running')",
             params![now, run_id, run.revision],
         )?;
         if changed != 1 {
@@ -590,13 +600,15 @@ impl Database {
 
     pub(crate) fn checkpoint_dedupe_run(
         &self,
-        run_id: &str,
-        expected_revision: i64,
+        owner: &DedupeRunDto,
         checkpoint: &DedupeCheckpoint,
     ) -> Result<DedupeRunDto, DbError> {
         let now = current_unix_seconds();
-        let conn = self.conn()?;
-        let changed = conn.execute(
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let run_id = &owner.id;
+        let (expected_revision, _) = dedupe_worker_revision(&tx, owner, false)?;
+        let changed = tx.execute(
             r#"
             UPDATE dedupe_runs
             SET phase = ?1,
@@ -622,7 +634,7 @@ impl Database {
                 revision = revision + 1,
                 updated_at = ?20
             WHERE id = ?21 AND revision = ?22
-              AND status IN ('queued', 'running', 'cancelling')
+              AND status='running' AND cancel_requested=0
             "#,
             params![
                 checkpoint.phase,
@@ -655,14 +667,15 @@ impl Database {
                     .to_string(),
             ));
         }
-        query_dedupe_run(&conn, run_id)
+        let updated = query_dedupe_run(&tx, run_id)?;
+        tx.commit()?;
+        Ok(updated)
     }
 
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn record_dedupe_error(
         &self,
-        run_id: &str,
-        expected_revision: i64,
+        owner: &DedupeRunDto,
         file_id: Option<&str>,
         path: &str,
         phase: &str,
@@ -671,8 +684,10 @@ impl Database {
     ) -> Result<DedupeRunDto, DbError> {
         let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let run_id = &owner.id;
+        let (expected_revision, _) = dedupe_worker_revision(&tx, owner, false)?;
         let error_count: i64 = tx.query_row(
-            "SELECT error_count FROM dedupe_runs WHERE id = ?1 AND revision = ?2 AND status IN ('queued', 'running', 'cancelling')",
+            "SELECT error_count FROM dedupe_runs WHERE id = ?1 AND revision = ?2 AND status='running' AND cancel_requested=0",
             params![run_id, expected_revision],
             |row| row.get(0),
         )?;
@@ -698,7 +713,7 @@ impl Database {
             error_message
         };
         let changed = tx.execute(
-            "UPDATE dedupe_runs SET error_count = error_count + 1, warning_count = warning_count + ?1, error_code = ?2, error_message = ?3, revision = revision + 1, updated_at = ?4 WHERE id = ?5 AND revision = ?6 AND status IN ('queued', 'running', 'cancelling')",
+            "UPDATE dedupe_runs SET error_count = error_count + 1, warning_count = warning_count + ?1, error_code = ?2, error_message = ?3, revision = revision + 1, updated_at = ?4 WHERE id = ?5 AND revision = ?6 AND status='running' AND cancel_requested=0",
             params![truncated_warning, stored_error_code, stored_error_message, current_unix_seconds(), run_id, expected_revision],
         )?;
         if changed != 1 {
@@ -713,16 +728,17 @@ impl Database {
 
     pub(crate) fn record_dedupe_warning(
         &self,
-        run_id: &str,
-        expected_revision: i64,
+        owner: &DedupeRunDto,
         phase: &str,
         error_code: &str,
         error_message: &str,
     ) -> Result<DedupeRunDto, DbError> {
         let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let run_id = &owner.id;
+        let (expected_revision, _) = dedupe_worker_revision(&tx, owner, false)?;
         let changed = tx.execute(
-            "UPDATE dedupe_runs SET warning_count = warning_count + 1, error_code = ?1, error_message = ?2, last_checkpoint_at = ?3, revision = revision + 1, updated_at = ?3 WHERE id = ?4 AND revision = ?5 AND status IN ('queued', 'running', 'cancelling')",
+            "UPDATE dedupe_runs SET warning_count = warning_count + 1, error_code = ?1, error_message = ?2, last_checkpoint_at = ?3, revision = revision + 1, updated_at = ?3 WHERE id = ?4 AND revision = ?5 AND status='running' AND cancel_requested=0",
             params![error_code, format!("{phase}: {error_message}"), current_unix_seconds(), run_id, expected_revision],
         )?;
         if changed != 1 {
@@ -971,6 +987,7 @@ impl Database {
 
     pub(crate) fn save_prehash(
         &self,
+        owner: &DedupeRunDto,
         entries: &[FingerprintCas],
         prehash: &str,
     ) -> Result<usize, DbError> {
@@ -979,6 +996,7 @@ impl Database {
         }
         let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        dedupe_worker_revision(&tx, owner, false)?;
         let now = current_unix_seconds();
         let mut updated = 0;
         for entry in entries {
@@ -1029,6 +1047,7 @@ impl Database {
 
     pub(crate) fn save_full_hash(
         &self,
+        owner: &DedupeRunDto,
         entries: &[(FingerprintCas, String)],
     ) -> Result<usize, DbError> {
         if entries.is_empty() {
@@ -1036,6 +1055,7 @@ impl Database {
         }
         let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        dedupe_worker_revision(&tx, owner, false)?;
         let now = current_unix_seconds();
         let mut updated = 0;
         for (entry, hash) in entries {
@@ -1113,22 +1133,35 @@ impl Database {
         result
     }
 
+    #[cfg(test)]
     pub(crate) fn publish_dedupe_groups(
         &self,
         run_id: &str,
         groups: &[BuiltGroup],
         checkpoint: &DedupeCheckpoint,
     ) -> Result<PublishOutcome, DbError> {
+        let owner = self.get_dedupe_run(run_id)?;
+        self.publish_dedupe_groups_owned(&owner, groups, checkpoint)
+    }
+
+    pub(crate) fn publish_dedupe_groups_owned(
+        &self,
+        owner: &DedupeRunDto,
+        groups: &[BuiltGroup],
+        checkpoint: &DedupeCheckpoint,
+    ) -> Result<PublishOutcome, DbError> {
         let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let run_id = owner.id.as_str();
+        let (_, cancelling) = dedupe_worker_revision(&tx, owner, true)?;
         let run = query_dedupe_run(&tx, run_id)?;
-        if run.cancel_requested || run.status == "cancelling" {
+        if cancelling {
             mark_dedupe_terminal_tx(
                 &tx,
                 run_id,
                 run.revision,
                 "cancelled",
-                "cancelled",
+                "completed",
                 Some("cancelled"),
                 Some("Dedupe run cancelled before group publication."),
                 checkpoint,
@@ -1345,6 +1378,40 @@ impl Database {
         }
     }
 
+    pub(crate) fn stop_dedupe_worker(
+        &self,
+        owner: &DedupeRunDto,
+        checkpoint: &DedupeCheckpoint,
+        failure: Option<(&str, &str)>,
+    ) -> Result<DedupeRunDto, DbError> {
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (revision, cancelling) = dedupe_worker_revision(&tx, owner, true)?;
+        let (status, phase, code, message) = match failure {
+            Some((code, message)) if !cancelling => ("failed", "completed", code, message),
+            _ => (
+                "cancelled",
+                "completed",
+                "cancelled",
+                "Duplicate detection was cancelled before publication.",
+            ),
+        };
+        mark_dedupe_terminal_tx(
+            &tx,
+            &owner.id,
+            revision,
+            status,
+            phase,
+            Some(code),
+            Some(message),
+            checkpoint,
+        )?;
+        let run = query_dedupe_run(&tx, &owner.id)?;
+        tx.commit()?;
+        Ok(run)
+    }
+
+    #[cfg(test)]
     pub(crate) fn mark_dedupe_terminal(
         &self,
         run_id: &str,
@@ -1456,6 +1523,15 @@ impl Database {
         Ok(deleted)
     }
 
+    fn require_dedupe_coverage(&self, conn: &Connection) -> Result<(), DbError> {
+        if !self.watcher_scope_covered(conn)? {
+            return Err(DbError::Validation(
+                "Managed watcher coverage is unavailable. Retry after reconciliation.".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn list_duplicate_groups(
         &self,
         cursor: Option<&str>,
@@ -1475,13 +1551,7 @@ impl Database {
         let limit = i64::try_from(limit.clamp(1, 100)).unwrap_or(100);
         let cursor = cursor.map(parse_group_cursor).transpose()?;
         let conn = self.conn()?;
-        if !self.watcher_scope_covered(&conn)? {
-            return Ok(DedupeGroupPageDto {
-                groups: Vec::new(),
-                next_cursor: None,
-                limit,
-            });
-        }
+        self.require_dedupe_coverage(&conn)?;
         let mut params = Vec::<rusqlite::types::Value>::new();
         let cursor_clause = if let Some(cursor) = &cursor {
             params.extend([
@@ -1556,9 +1626,7 @@ impl Database {
         group_id: &str,
     ) -> Result<Option<DedupeGroupDto>, DbError> {
         let conn = self.conn()?;
-        if !self.watcher_scope_covered(&conn)? {
-            return Ok(None);
-        }
+        self.require_dedupe_coverage(&conn)?;
         let group = conn
             .query_row(
                 &format!("{GROUP_SELECT} WHERE id = ?1"),
@@ -1576,6 +1644,7 @@ impl Database {
         group_id: &str,
     ) -> Result<Vec<DedupeGroupMemberDto>, DbError> {
         let conn = self.conn()?;
+        self.require_dedupe_coverage(&conn)?;
         let mut statement = conn.prepare(
             "SELECT group_id, file_id, path_snapshot, physical_key, identity_status, is_hardlink_alias, size, modified_ns, verified_at FROM duplicate_group_members WHERE group_id = ?1 ORDER BY path_snapshot COLLATE NOCASE, file_id",
         )?;
@@ -1591,6 +1660,7 @@ impl Database {
         file_id: &str,
     ) -> Result<Vec<DedupeGroupDto>, DbError> {
         let conn = self.conn()?;
+        self.require_dedupe_coverage(&conn)?;
         let mut statement = conn.prepare(
             &format!("{GROUP_SELECT} WHERE id IN (SELECT group_id FROM duplicate_group_members WHERE file_id = ?1) AND status = 'active'"),
         )?;
@@ -1752,6 +1822,31 @@ fn scoped_active_group_ids(conn: &Connection, scope: &ScopeSpec) -> Result<Vec<S
         .collect::<Result<Vec<_>, _>>()
         .map_err(DbError::from);
     result
+}
+
+// Only a coalesced rerun and the first cancellation can advance the
+// revision outside the claimed worker. Each is a one-way transition.
+fn dedupe_worker_revision(
+    tx: &Transaction<'_>,
+    owner: &DedupeRunDto,
+    allow_cancel: bool,
+) -> Result<(i64, bool), DbError> {
+    let (revision, rerun, cancelling): (i64, bool, bool) = tx.query_row(
+        "SELECT revision, rerun_required, cancel_requested FROM dedupe_runs WHERE id=?1
+         AND ((status='running' AND cancel_requested=0) OR (status='cancelling' AND cancel_requested=1))",
+        [&owner.id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    let advances = i64::from(!owner.rerun_required && rerun) + i64::from(cancelling);
+    if owner.status != "running"
+        || owner.revision.checked_add(advances) != Some(revision)
+        || (cancelling && !allow_cancel)
+    {
+        return Err(DbError::Validation(
+            "Dedupe worker no longer owns this revision.".into(),
+        ));
+    }
+    Ok((revision, cancelling))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2073,10 +2168,125 @@ mod tests {
         (directory, db, candidate, identity, cas)
     }
 
+    fn queue_fingerprint_worker(db: &Database) -> DedupeRunDto {
+        db.conn().unwrap().execute(
+            "INSERT INTO scan_roots (id, normalized_path, display_name, source_kind, enabled, health_status, needs_reconciliation, created_at, updated_at) VALUES ('cas-root', '/tmp', 'cas-root', 'file_library', 1, 'healthy', 0, 1, 1)",
+            [],
+        ).unwrap();
+        let admission = db
+            .start_dedupe_run(&StartDedupeRunRequest {
+                scope: DedupeScopeRequest {
+                    kind: "allManagedFileLibrary".into(),
+                    root_ids: Vec::new(),
+                },
+                request_key: Some("fingerprint-owner".into()),
+                parent_scan_session_id: None,
+            })
+            .unwrap();
+        admission.run
+    }
+
+    fn claim_fingerprint_worker(db: &Database) -> DedupeRunDto {
+        db.claim_dedupe_run(&queue_fingerprint_worker(db).id)
+            .unwrap()
+            .unwrap()
+    }
+
+    #[test]
+    fn cancellation_completes_queued_or_publishing_job_without_invalid_phase() {
+        for queued in [true, false] {
+            let (_directory, db, _, _, _) = fingerprint_cas_fixture();
+            let worker = if queued {
+                queue_fingerprint_worker(&db)
+            } else {
+                claim_fingerprint_worker(&db)
+            };
+            db.request_dedupe_cancellation(&worker.id).unwrap();
+            if queued {
+                assert!(db.claim_dedupe_run(&worker.id).unwrap().is_none());
+            } else {
+                assert!(matches!(
+                    db.publish_dedupe_groups_owned(&worker, &[], &DedupeCheckpoint::default())
+                        .unwrap(),
+                    PublishOutcome::Cancelled
+                ));
+            }
+            let run = db.get_dedupe_run(&worker.id).unwrap();
+            assert_eq!(run.status, "cancelled");
+            assert_eq!(run.phase, "completed");
+            assert!(run.finished_at.is_some());
+        }
+    }
+
+    #[test]
+    fn cancelled_worker_cannot_persist_prehash_or_overwrite_a_checkpoint() {
+        let (_directory, db, _, _, cas) = fingerprint_cas_fixture();
+        let running = claim_fingerprint_worker(&db);
+        let checkpoint = DedupeCheckpoint {
+            phase: "prehashing".into(),
+            processed_files: 1,
+            ..Default::default()
+        };
+        let active = db.checkpoint_dedupe_run(&running, &checkpoint).unwrap();
+        assert!(db
+            .publish_dedupe_groups_owned(&running, &[], &checkpoint)
+            .is_err());
+        let cancel = db.request_dedupe_cancellation(&running.id).unwrap();
+        assert_eq!(
+            db.request_dedupe_cancellation(&running.id)
+                .unwrap()
+                .revision,
+            cancel.revision
+        );
+        assert!(db
+            .save_prehash(&active, std::slice::from_ref(&cas), "late")
+            .is_err());
+        assert!(db.save_full_hash(&active, &[(cas, "late".into())]).is_err());
+        assert!(db.checkpoint_dedupe_run(&active, &checkpoint).is_err());
+        assert!(db.stop_dedupe_worker(&running, &checkpoint, None).is_err());
+        let terminal = db
+            .stop_dedupe_worker(&active, &checkpoint, Some(("stale", "checkpoint error")))
+            .unwrap();
+        assert_eq!(terminal.status, "cancelled");
+        assert_eq!(terminal.error_count, 0);
+        assert_eq!(terminal.processed_files, 1);
+        assert!(db
+            .get_fingerprint("/tmp/cas.txt")
+            .unwrap()
+            .unwrap()
+            .prehash
+            .is_none());
+    }
+
+    #[test]
+    fn unavailable_coverage_never_returns_an_empty_duplicate_page() {
+        let directory = TestDatabaseDirectory::new();
+        let db = Database::open(directory.database_path()).unwrap();
+        assert!(db
+            .list_duplicate_groups(None, 10)
+            .unwrap()
+            .groups
+            .is_empty());
+        crate::watcher::require_desktop_coverage(&db);
+        assert!(db
+            .list_duplicate_groups(None, 10)
+            .unwrap_err()
+            .to_string()
+            .contains("coverage is unavailable"));
+        assert!(db.get_duplicate_group("missing").is_err());
+        assert!(db.list_duplicate_group_members("missing").is_err());
+        assert!(db.get_file_duplicate_membership("missing").is_err());
+    }
+
     #[test]
     fn completed_fingerprint_preserves_library_cursor_until_link_count_changes() {
         let (_directory, db, candidate, identity, cas) = fingerprint_cas_fixture();
-        assert_eq!(db.save_full_hash(&[(cas, "full-hash".into())]).unwrap(), 1);
+        let owner = claim_fingerprint_worker(&db);
+        assert_eq!(
+            db.save_full_hash(&owner, &[(cas, "full-hash".into())])
+                .unwrap(),
+            1
+        );
         let revision = || -> i64 {
             db.conn()
                 .unwrap()
@@ -2115,12 +2325,13 @@ mod tests {
             [],
         )
         .expect("advance competing revision");
+        let owner = claim_fingerprint_worker(&db);
         let prehash_updated = db
-            .save_prehash(std::slice::from_ref(&cas), "prehash")
+            .save_prehash(&owner, std::slice::from_ref(&cas), "prehash")
             .expect("prehash CAS");
         assert_eq!(prehash_updated, 0);
         let full_hash_updated = db
-            .save_full_hash(&[(cas, "full-hash".into())])
+            .save_full_hash(&owner, &[(cas, "full-hash".into())])
             .expect("full-hash CAS");
         assert_eq!(full_hash_updated, 0);
         let stored = db
@@ -2149,12 +2360,11 @@ mod tests {
                 parent_scan_session_id: None,
             })
             .expect("admission");
-        let mut run = admission.run;
+        let mut run = db.claim_dedupe_run(&admission.run.id).unwrap().unwrap();
         for index in 0..=DEDUPE_ERROR_DETAIL_LIMIT {
             run = db
                 .record_dedupe_error(
-                    &run.id,
-                    run.revision,
+                    &run,
                     None,
                     &format!("/tmp/error-{index}"),
                     "full_hashing",
@@ -2341,11 +2551,9 @@ mod tests {
             ..DedupeCheckpoint::default()
         };
         let checkpointed = db
-            .checkpoint_dedupe_run(&claimed.id, claimed.revision, &checkpoint)
+            .checkpoint_dedupe_run(&claimed, &checkpoint)
             .expect("checkpoint");
-        assert!(db
-            .checkpoint_dedupe_run(&claimed.id, claimed.revision, &checkpoint)
-            .is_err());
+        assert!(db.checkpoint_dedupe_run(&claimed, &checkpoint).is_err());
         assert!(db
             .claim_dedupe_run(&first.run.id)
             .expect("second claim")

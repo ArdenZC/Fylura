@@ -132,10 +132,11 @@ fn fingerprint(parts: &[String]) -> String {
     hasher.finalize().to_hex().to_string()
 }
 
-fn provider_mode(provider: AIProviderKind) -> AIProviderMode {
-    match provider {
-        AIProviderKind::Ollama => AIProviderMode::Local,
-        AIProviderKind::OpenAICompatible => AIProviderMode::Cloud,
+fn provider_mode(settings: &AISettings) -> AIProviderMode {
+    if settings.destination() == "local" {
+        AIProviderMode::Local
+    } else {
+        AIProviderMode::Cloud
     }
 }
 
@@ -174,7 +175,7 @@ fn provider_snapshot_from_settings(
     settings_revision: String,
 ) -> ProviderSnapshot {
     settings = normalize_ai_settings(settings);
-    let mode = provider_mode(settings.provider);
+    let mode = provider_mode(&settings);
     let credential_required = settings.provider == AIProviderKind::OpenAICompatible;
     let credential_configured = settings.api_key_configured || !settings.api_key.trim().is_empty();
     let configuration_error = if settings.model.trim().is_empty() {
@@ -994,6 +995,39 @@ mod tests {
         let ready = cleanup_readiness_from_snapshot(provider_snapshot_with_store(&db, &store));
         assert_eq!(ready.state, AIReadinessState::Ready);
         assert_ne!(blocked.binding_fingerprint, ready.binding_fingerprint);
+    }
+
+    #[test]
+    fn remote_ollama_requires_cloud_consent_even_with_local_permission() {
+        let db = test_db("remote-ollama");
+        let store = InMemoryCredentialStore::default();
+        let mut settings = save_local_settings(&db, &store);
+        settings.cleanup_local_ai_allowed = true;
+        settings.cleanup_cloud_ai_allowed = false;
+        for url in [
+            "https://remote.example",
+            "https://localhost.example",
+            "https://127.0.0.1.example",
+        ] {
+            settings.base_url = url.into();
+            let snapshot = provider_snapshot_from_settings(settings.clone(), "v1".into());
+            assert_eq!(
+                snapshot.readiness.provider_mode,
+                Some(AIProviderMode::Cloud)
+            );
+            assert_eq!(
+                cleanup_readiness_from_snapshot(snapshot).reason,
+                "cleanup_cloud_ai_consent_required"
+            );
+        }
+        for url in [
+            "http://127.0.0.1:11434",
+            "http://[::1]:11434",
+            "https://localhost",
+        ] {
+            settings.base_url = url.into();
+            assert_eq!(provider_mode(&settings), AIProviderMode::Local);
+        }
     }
 
     #[test]

@@ -48,10 +48,13 @@ export function initializeOperationQueue({ get, set }: OperationQueueControllerC
 
 export async function cancelOperations({ get, set }: OperationQueueControllerContext): Promise<void> {
   if (!get().activeOperationKind) return;
+  const owner = get().operationOwner;
   set({ isOperationCanceling: true });
   try {
-    await tauriApi.cancelOperations();
+    if (typeof owner === "string") await tauriApi.cancelOperations(owner);
+    else await tauriApi.cancelOperations();
   } catch (error) {
+    if (owner !== get().operationOwner) return;
     set({ isOperationCanceling: false });
     useAppStore.getState().showError(localizedStableError(error, currentT()));
   }

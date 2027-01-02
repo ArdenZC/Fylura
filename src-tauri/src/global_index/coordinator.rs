@@ -876,6 +876,23 @@ impl<'a> DatabaseIndexSink<'a> {
         }
     }
 
+    fn forget_local_operation(
+        &mut self,
+        owner: &SourceOperationOwner,
+    ) -> Option<SourceWriteTimings> {
+        let volume_id = &owner.volume_id;
+        self.owners.remove(volume_id);
+        self.operation_context.remove(volume_id);
+        self.deferred_initial_sources.remove(volume_id);
+        self.initial_fts_bulk_sources.remove(volume_id);
+        self.fallback_initial_sources.remove(volume_id);
+        self.db
+            .filename_search
+            .clear_transient_catalog(volume_id, &owner.operation_id);
+        self.db.forget_local_global_index_operation(owner);
+        self.write_timings.remove(volume_id)
+    }
+
     fn only_owner(&self) -> Result<&SourceOperationOwner, GlobalIndexError> {
         if self.owners.len() != 1 {
             return Err(GlobalIndexError::ServiceProtocol(
@@ -1305,16 +1322,7 @@ impl GlobalIndexSink for DatabaseIndexSink<'_> {
     fn mark_source_operation_unknown(&mut self, volume_id: &str) -> Result<(), GlobalIndexError> {
         if let Some(owner) = self.owners.get(volume_id).cloned() {
             let _ = self.db.mark_global_index_operation_unknown(&owner)?;
-            self.db
-                .filename_search
-                .clear_transient_catalog(volume_id, &owner.operation_id);
-            self.owners.remove(volume_id);
-            self.operation_context.remove(volume_id);
-            self.deferred_initial_sources.remove(volume_id);
-            self.initial_fts_bulk_sources.remove(volume_id);
-            self.fallback_initial_sources.remove(volume_id);
-            self.write_timings.remove(volume_id);
-            self.db.forget_local_global_index_operation(&owner);
+            self.forget_local_operation(&owner);
         }
         Ok(())
     }
@@ -1338,10 +1346,22 @@ impl GlobalIndexSink for DatabaseIndexSink<'_> {
         // stopped, including a successfully collected but partial Spotlight
         // result set (whose source status still tells the UI it is incomplete).
         if self.initial_fts_bulk_sources.contains(volume_id) {
-            let timing = self
+            let timing = match self
                 .db
                 .finish_initial_global_source_fts_bulk_build_owned_timed(&owner)
-                .map_err(Self::map_owned_write_error)?;
+            {
+                Ok(timing) => timing,
+                Err(error) => {
+                    // A disable or new revision can fence the producer before
+                    // the terminal CAS. Only retire this sink's local state.
+                    // The pending FTS cursor belongs to durable recovery.
+                    if matches!(&error, DbError::Validation(reason) if reason == "global_index_operation_owner_lost")
+                    {
+                        self.forget_local_operation(&owner);
+                    }
+                    return Err(Self::map_owned_write_error(error));
+                }
+            };
             self.write_timings
                 .entry(volume_id.to_owned())
                 .or_default()
@@ -1356,16 +1376,7 @@ impl GlobalIndexSink for DatabaseIndexSink<'_> {
             &|| self.cancellation.is_cancelled(),
         )?;
         let finalize_us = finalize_started.elapsed().as_micros();
-        self.owners.remove(volume_id);
-        self.operation_context.remove(volume_id);
-        self.deferred_initial_sources.remove(volume_id);
-        self.initial_fts_bulk_sources.remove(volume_id);
-        self.fallback_initial_sources.remove(volume_id);
-        self.db
-            .filename_search
-            .clear_transient_catalog(volume_id, &owner.operation_id);
-        self.db.forget_local_global_index_operation(&owner);
-        if let Some(timings) = self.write_timings.remove(volume_id) {
+        if let Some(timings) = self.forget_local_operation(&owner) {
             if timings.batches > 0 {
                 log::info!(
                     target: "global_index::repository",
@@ -2162,7 +2173,7 @@ fn run_index_cycle_with_topology(
                     current_status.filter(|status| is_degraded_index_status(status));
                 let prior_degraded = (!source_reappeared
                     && !(is_rebuild && volume.index_status == INDEX_STATUS_REBUILD_REQUIRED)
-                    && is_persistent_degraded_index_status(&volume.index_status))
+                    && retain_prior_degradation(&volume, current_status))
                 .then_some(volume.index_status.as_str());
                 let degraded_status = operation_reported_degraded.or(prior_degraded);
                 let preserved_error = degraded_status.and_then(|_| {
@@ -2458,6 +2469,19 @@ fn is_degraded_index_status(status: &str) -> bool {
             | INDEX_STATUS_FSEVENTS_UNAVAILABLE
             | INDEX_STATUS_UNAVAILABLE
     )
+}
+
+fn retain_prior_degradation(volume: &GlobalVolume, current_status: Option<&str>) -> bool {
+    // Admission replaces the prior state with indexing/syncing. Only a
+    // positive Spotlight collection under this owner writes Ready. A no-op
+    // incremental cycle is not evidence that prior restrictions were lifted.
+    let confirmed_recovery = volume.platform == "macos"
+        && volume
+            .provider
+            .split('+')
+            .any(|p| p == PROVIDER_MACOS_SPOTLIGHT)
+        && current_status == Some(INDEX_STATUS_READY);
+    !confirmed_recovery && is_persistent_degraded_index_status(&volume.index_status)
 }
 
 fn is_persistent_degraded_index_status(status: &str) -> bool {
@@ -2908,6 +2932,32 @@ mod tests {
                 let _ = fs::remove_file(PathBuf::from(path));
             }
         }
+    }
+
+    #[test]
+    fn only_confirmed_spotlight_recovery_releases_persistent_degradation() {
+        let mut volume = crate::global_index::tests::test_volume();
+        volume.platform = "macos".into();
+        volume.provider = format!("{PROVIDER_MACOS_SPOTLIGHT}+{PROVIDER_MACOS_FSEVENTS_RECONCILE}");
+        for previous in [
+            INDEX_STATUS_PERMISSION_REQUIRED,
+            INDEX_STATUS_FSEVENTS_UNAVAILABLE,
+            INDEX_STATUS_SPOTLIGHT_NOT_INDEXED,
+        ] {
+            volume.index_status = previous.into();
+            assert!(retain_prior_degradation(&volume, None));
+            assert!(retain_prior_degradation(
+                &volume,
+                Some(INDEX_STATUS_SYNCING)
+            ));
+            assert!(retain_prior_degradation(
+                &volume,
+                Some(INDEX_STATUS_SPOTLIGHT_UNAVAILABLE)
+            ));
+            assert!(!retain_prior_degradation(&volume, Some(INDEX_STATUS_READY)));
+        }
+        volume.platform = "windows".into();
+        assert!(retain_prior_degradation(&volume, Some(INDEX_STATUS_READY)));
     }
 
     struct AuthorizationProbeProvider {

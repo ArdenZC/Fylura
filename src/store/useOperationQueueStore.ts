@@ -23,7 +23,7 @@ import {
 import {
   isPreviewExecutable,
   MAX_OPERATION_LOGS,
-  mergeOperationLogs,
+  distinctPreviews, mergeOperationLogs,
   type PreviewExecutionIntent
 } from "./operationQueue/selectors";
 import {
@@ -66,6 +66,7 @@ export type RestoreConfirmationOutcome<T> =
 
 export interface OperationQueueStore {
   operationLogs: OperationLog[];
+  historyRequestId: number;
   selectedOperationIds: Set<string>;
   previewNameOverrides: Record<string, string>;
   previews: OperationPreview[];
@@ -74,7 +75,7 @@ export interface OperationQueueStore {
   previewSelection: LibrarySelectionV1 | null;
   previewTotal: number;
   previewLimit: number;
-  previewOffset: number;
+  previewNextOffset: number;
   previewTruncated: boolean;
   previewHasMore: boolean;
   previewActionCount: number;
@@ -96,6 +97,7 @@ export interface OperationQueueStore {
   requestedCleanupBatchId: string | null;
   operationProgress: OperationProgressPayload | null;
   isOperationCanceling: boolean;
+  operationOwner: symbol | string | null;
   activeOperationKind: OperationProgressPayload["kind"] | null;
   listenersRegistered: boolean;
   registrationPromise: Promise<void> | null;
@@ -156,6 +158,7 @@ function reconcileExecutionIntent(intent: PreviewExecutionIntent, previews: Oper
 
 export const useOperationQueueStore = create<OperationQueueStore>((set, get) => ({
   operationLogs: [],
+  historyRequestId: 0,
   selectedOperationIds: new Set(),
   previewNameOverrides: {},
   previews: [],
@@ -164,7 +167,7 @@ export const useOperationQueueStore = create<OperationQueueStore>((set, get) => 
   previewSelection: null,
   previewTotal: 0,
   previewLimit: 0,
-  previewOffset: 0,
+  previewNextOffset: 0,
   previewTruncated: false,
   previewHasMore: false,
   previewActionCount: 0,
@@ -186,6 +189,7 @@ export const useOperationQueueStore = create<OperationQueueStore>((set, get) => 
   requestedCleanupBatchId: null,
   operationProgress: null,
   isOperationCanceling: false,
+  operationOwner: null,
   activeOperationKind: null,
   listenersRegistered: false,
   registrationPromise: null,
@@ -193,53 +197,63 @@ export const useOperationQueueStore = create<OperationQueueStore>((set, get) => 
   releaseOperationListeners: () => releaseOperationListeners({ get, set }),
   loadPersistedOperationLogs: async () => {
     try {
-      const persistedLogs = await tauriApi.getOperationLogs(MAX_LOGS);
-      set((state) => ({
-        operationLogs: mergeOperationLogs(persistedLogs, state.operationLogs)
-      }));
+      await get().refreshOperationLogs();
     } catch (error) {
       useAppStore.getState().showError(readableError(error));
     }
   },
   refreshOperationLogs: async () => {
+    const requestId = get().historyRequestId + 1;
+    const prior = get().operationLogs;
+    set({ historyRequestId: requestId });
     const persistedLogs = await tauriApi.getOperationLogs(MAX_LOGS);
+    if (get().historyRequestId !== requestId || get().operationLogs !== prior) return get().operationLogs;
     set((state) => ({ operationLogs: mergeOperationLogs(persistedLogs, state.operationLogs) }));
     return persistedLogs;
   },
   setPreviewResult: (result, scope, selection = null) => {
-    const displayPreviews = applyOverrides(result.previews, {});
+    const previews = distinctPreviews(result.previews);
+    const displayPreviews = applyOverrides(previews, {});
     set((state) => {
       const scopedIntent = state.executionIntent?.source === "organize" && state.executionIntent.scopeKey !== organizeScopeKey(scope)
         ? null
         : state.executionIntent;
-      const executionIntent = reconcileExecutionIntent(scopedIntent, result.previews);
+      const executionIntent = reconcileExecutionIntent(scopedIntent, previews);
       const allowed = executionIntent?.source === "organize" ? executionIntent.allowedPreviewIds : null;
       return {
-      previews: result.previews,
-      displayPreviews,
-      previewNameOverrides: {},
-      previewScope: scope,
-      previewSelection: selection,
-      previewTotal: result.total,
-      previewLimit: result.limit,
-      previewOffset: result.offset,
-      previewTruncated: result.truncated,
-      previewHasMore: result.hasMore,
-      previewActionCount: previewActionCount(displayPreviews),
-      executionIntent,
-      selectedOperationIds: allowed
-        ? new Set([...state.selectedOperationIds].filter((id) => allowed.has(id)))
-        : defaultSelectedPreviewIds(result.previews)
+        previewRequestId: state.previewRequestId + 1,
+        previews,
+        displayPreviews,
+        previewNameOverrides: {},
+        previewScope: scope,
+        previewSelection: selection,
+        previewTotal: result.total,
+        previewLimit: result.limit,
+        // The server offset counts rows consumed, including repeated IDs.
+        previewNextOffset: result.offset + result.previews.length,
+        previewTruncated: result.truncated,
+        previewHasMore: result.hasMore,
+        previewActionCount: previewActionCount(displayPreviews),
+        executionIntent,
+        selectedOperationIds: allowed
+          ? new Set([...state.selectedOperationIds].filter((id) => allowed.has(id)))
+          : defaultSelectedPreviewIds(previews)
       };
     });
   },
   refreshPreviewsForScope: async (scope) => {
+    const requestId = get().previewRequestId + 1;
+    set({ previewRequestId: requestId });
     const result = await tauriApi.getOperationPreviewsForScope(scope);
+    if (get().previewRequestId !== requestId) return result;
     get().setPreviewResult(result, scope, null);
     return result;
   },
   refreshPreviewsForSelection: async (scope, selection) => {
+    const requestId = get().previewRequestId + 1;
+    set({ previewRequestId: requestId });
     const result = await tauriApi.getOperationPreviewsForSelection(selection);
+    if (get().previewRequestId !== requestId) return result;
     get().setPreviewResult(result, scope, selection);
     return result;
   },
@@ -255,9 +269,7 @@ export const useOperationQueueStore = create<OperationQueueStore>((set, get) => 
       previewTruncated: false
     });
     const requestedIds = [...fileIds].slice(0, 100_000);
-    const previews = (await tauriApi.getOperationPreviewsByFileIds(requestedIds)).filter(
-      (preview, index, all) => all.findIndex((candidate) => candidate.id === preview.id) === index
-    );
+    const previews = distinctPreviews(await tauriApi.getOperationPreviewsByFileIds(requestedIds));
     if (get().previewRequestId !== requestId) return null;
     const result: OperationPreviewResult = {
       previews,
@@ -275,14 +287,15 @@ export const useOperationQueueStore = create<OperationQueueStore>((set, get) => 
     if (!state.previewScope || !state.previewHasMore) return;
 
     const limit = state.previewLimit || 1000;
-    const offset = state.previewOffset + state.previews.length;
+    const offset = state.previewNextOffset;
     try {
       const result = state.previewSelection
         ? await tauriApi.getOperationPreviewsForSelection(state.previewSelection, limit, offset)
         : await tauriApi.getOperationPreviewsForScope(state.previewScope, undefined, limit, offset);
       set((current) => {
+        if (current.previewRequestId !== state.previewRequestId || current.previews !== state.previews) return current;
         const seen = new Set(current.previews.map((preview) => preview.id));
-        const appended = result.previews.filter((preview) => !seen.has(preview.id));
+        const appended = distinctPreviews(result.previews, seen);
         const previews = [...current.previews, ...appended];
         const selectedOperationIds = new Set(current.selectedOperationIds);
         for (const id of defaultSelectedPreviewIds(appended)) {
@@ -295,12 +308,14 @@ export const useOperationQueueStore = create<OperationQueueStore>((set, get) => 
           selectedOperationIds,
           previewTotal: result.total,
           previewLimit: result.limit,
+          previewNextOffset: offset + result.previews.length,
           previewTruncated: result.truncated,
           previewHasMore: result.hasMore,
           previewActionCount: previewActionCount(displayPreviews)
         };
       });
     } catch (error) {
+      if (get().previewRequestId !== state.previewRequestId || get().previews !== state.previews) return;
       useAppStore.getState().showError(readableError(error));
       throw error;
     }
@@ -331,8 +346,9 @@ export const useOperationQueueStore = create<OperationQueueStore>((set, get) => 
       );
       return;
     }
+    const owner = crypto.randomUUID();
     set({
-      activeOperationKind: "materialize",
+      operationOwner: owner, activeOperationKind: "materialize",
       isOperationCanceling: false,
       executionError: "",
       operationProgress: {
@@ -344,7 +360,8 @@ export const useOperationQueueStore = create<OperationQueueStore>((set, get) => 
       }
     });
     try {
-      const materialized = await tauriApi.materializeProviderPreview(preview);
+      const materialized = await tauriApi.materializeProviderPreview(preview, owner);
+      if (get().operationOwner !== owner || get().isOperationCanceling) return;
       if (materialized.previewId !== preview.id || materialized.fileId !== preview.fileId) {
         throw new Error("The authoritative preview changed during materialization; refresh it before executing.");
       }
@@ -369,12 +386,13 @@ export const useOperationQueueStore = create<OperationQueueStore>((set, get) => 
         }
       }
     } catch (error) {
+      if (get().operationOwner !== owner) return;
       const message = readableError(error);
       set({ executionError: message });
       useAppStore.getState().showError(message);
     } finally {
-      set({
-        activeOperationKind: null,
+      if (get().operationOwner === owner) set({
+        operationOwner: null, activeOperationKind: null,
         isOperationCanceling: false,
         operationProgress: null
       });

@@ -249,7 +249,11 @@ fn apply_page(
             if let Some(entry) = existing {
                 sink.mark_entry_stale(&entry.id)?;
             }
-            continue;
+            return require_rebuild(
+                &source.volume.id,
+                sink,
+                "USN parent could not be resolved before checkpoint",
+            );
         };
         let input = change_to_entry(source, &record, path, existing.as_ref());
         sink.write_batch(std::slice::from_ref(&input))?;
@@ -448,7 +452,14 @@ pub(super) fn parse_sync_page(
 }
 
 fn classify_usn_change(reason: u32) -> UsnChangeAction {
-    if reason & (USN_REASON_RENAME_OLD_NAME | USN_REASON_FILE_DELETE) != 0 {
+    // Ordinary file reasons accumulate through CLOSE. DELETE is terminal,
+    // but an accumulated old-name bit must never retire the new spelling.
+    // Directory renames are handled separately by the proven-pair path.
+    if reason & USN_REASON_FILE_DELETE != 0 {
+        UsnChangeAction::Stale
+    } else if reason & USN_REASON_RENAME_NEW_NAME != 0 {
+        UsnChangeAction::Upsert
+    } else if reason & USN_REASON_RENAME_OLD_NAME != 0 {
         UsnChangeAction::Stale
     } else if reason & (CHANGE_REASONS & !USN_REASON_RENAME_OLD_NAME) != 0 {
         UsnChangeAction::Upsert
@@ -484,6 +495,12 @@ fn resolve_change_path(
 ) -> Result<Option<String>, GlobalIndexError> {
     let parent = if mft::is_ntfs_root_reference(&record.parent_reference) {
         source.volume.mount_path.clone()
+    } else if let Some(path) = mft::extend_parent(
+        &source.volume.mount_path,
+        source.volume.filesystem_type.eq_ignore_ascii_case("NTFS"),
+        &record.parent_reference,
+    ) {
+        path
     } else if let Some(path) =
         sink.resolve_parent_path(&source.volume.id, &record.parent_reference)?
     {
@@ -712,6 +729,33 @@ mod tests {
             );
             assert_eq!((sink.writes, sink.reconciled), (0, 0));
         }
+    }
+
+    #[test]
+    fn accumulated_file_close_keeps_new_name_and_never_resurrects_deletions() {
+        use super::super::service::p1_tests::{owned_entry, source, Sink};
+        let descriptor = GlobalSourceDescriptor { volume: source() };
+        let reason = USN_REASON_RENAME_NEW_NAME
+            | USN_REASON_RENAME_OLD_NAME
+            | USN_REASON_CLOSE
+            | USN_REASON_DATA_OVERWRITE;
+        let mut file = directory("new.txt", reason);
+        file.attributes = 0;
+        let mut sink = Sink::default();
+        sink.set_lookup(owned_entry());
+        let cancel = AtomicBool::new(false);
+        assert!(!apply_records(&descriptor, &mut sink, vec![file.clone()], &cancel).unwrap());
+        assert_eq!(sink.batch_writes, 1);
+        file.reason |= USN_REASON_FILE_DELETE | USN_REASON_FILE_CREATE;
+        assert!(!apply_records(&descriptor, &mut sink, vec![file.clone()], &cancel).unwrap());
+        assert_eq!(sink.batch_writes, 1);
+        file.reason = USN_REASON_RENAME_NEW_NAME;
+        file.parent_reference = "unresolved".into();
+        assert!(matches!(
+            apply_records(&descriptor, &mut sink, vec![file], &cancel),
+            Err(GlobalIndexError::RebuildRequired(_))
+        ));
+        assert_eq!(sink.batch_writes, 1);
     }
 
     #[test]

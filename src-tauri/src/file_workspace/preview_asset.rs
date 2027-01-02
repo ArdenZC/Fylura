@@ -71,7 +71,6 @@ enum AssetBacking {
     Bytes(Vec<u8>),
     Range {
         source: PreviewSourceRef,
-        cancellation: PreviewCancellation,
         length_bytes: u64,
     },
 }
@@ -83,6 +82,7 @@ struct AssetRecord {
     source_version: String,
     media_type: String,
     backing: AssetBacking,
+    cancellation: PreviewCancellation,
     pcm: Option<Arc<Vec<u8>>>,
     expires_at: Instant,
 }
@@ -312,7 +312,6 @@ impl PreviewAssetRegistry {
             }
             let AssetBacking::Range {
                 source,
-                cancellation,
                 length_bytes,
             } = &record.backing
             else {
@@ -333,7 +332,7 @@ impl PreviewAssetRegistry {
                 record.media_type.clone(),
                 source.clone(),
                 record.source_version.clone(),
-                cancellation.clone(),
+                record.cancellation.clone(),
                 *length_bytes,
                 reader,
             )
@@ -533,6 +532,7 @@ impl PreviewAssetPublisher for PreviewAssetRegistry {
                 source_version,
                 media_type: media_type.to_string(),
                 pcm: None,
+                cancellation: context.cancellation(),
                 backing: AssetBacking::Bytes(bytes),
                 expires_at: Instant::now() + PREVIEW_ASSET_TTL,
             },
@@ -583,9 +583,9 @@ impl PreviewAssetPublisher for PreviewAssetRegistry {
                 source_version: source_version.to_string(),
                 media_type: media_type.to_string(),
                 pcm: None,
+                cancellation: context.cancellation(),
                 backing: AssetBacking::Range {
                     source: source.clone(),
-                    cancellation: context.cancellation(),
                     length_bytes,
                 },
                 expires_at: Instant::now() + PREVIEW_ASSET_TTL,
@@ -643,7 +643,15 @@ fn map_range_read_error(error: PreviewReadAccessError) -> PreviewAssetReadError 
 
 fn prune_expired(state: &mut AssetState) {
     let now = Instant::now();
-    remove_where(state, |record| record.expires_at <= now);
+    // PDF.js can leave a page open indefinitely before requesting another
+    // range. The opaque locator holds no document bytes. Each range still
+    // needs the live Read Gate, source version and request cancellation.
+    remove_where(state, |record| {
+        record.cancellation.is_cancelled()
+            || (record.expires_at <= now
+                && !(record.media_type == "application/pdf"
+                    && matches!(record.backing, AssetBacking::Range { .. })))
+    });
 }
 
 fn remove_where<F>(state: &mut AssetState, mut predicate: F)
@@ -778,6 +786,73 @@ mod tests {
                 complete: true,
             })
         }
+    }
+
+    #[test]
+    fn active_pdf_can_resume_after_an_idle_page_but_revocation_precedes_registry_cleanup() {
+        let reader = Arc::new(FakeRangeReader {
+            calls: Mutex::new(Vec::new()),
+        });
+        let registry = PreviewAssetRegistry::new_with_range_reader(reader.clone());
+        let context = context("preview-1", "request-1", "version-1");
+        let source = PreviewSourceRef::Managed {
+            file_id: "file-1".to_owned(),
+        };
+        let token = registry
+            .publish_range_asset(
+                &context,
+                "application/pdf",
+                &source,
+                "version-1",
+                2 * 1024 * 1024,
+            )
+            .unwrap();
+        let request = PreviewAssetRequest {
+            session_id: "preview-1".into(),
+            request_id: "request-1".into(),
+            source_version: "version-1".into(),
+            asset_token: token.clone(),
+        };
+        let read = |offset_bytes| {
+            registry.read_range(
+                &request,
+                BoundedContentReadRequest {
+                    offset_bytes,
+                    max_bytes: 1024,
+                },
+            )
+        };
+        read(0).unwrap();
+        // Advance the real published record beyond its original 30s expiry,
+        // just as a reader who spends more than 30s on the first page would.
+        lock(&registry.state)
+            .records
+            .get_mut(&token)
+            .unwrap()
+            .expires_at = Instant::now() - Duration::from_secs(1);
+        read(1024 * 1024).unwrap();
+        context.cancellation().cancel();
+        assert_eq!(read(0), Err(PreviewAssetReadError::InvalidOrStale));
+        assert_eq!(lock(&reader.calls).len(), 2);
+    }
+
+    #[test]
+    fn cancelled_publication_cannot_read_bytes_before_registry_cleanup() {
+        let registry = PreviewAssetRegistry::new();
+        let context = context("preview-1", "request-1", "version-1");
+        let token = registry
+            .publish_asset(&context, "image/png", vec![1, 2, 3])
+            .unwrap();
+        context.cancellation().cancel();
+        assert_eq!(
+            registry.read(&PreviewAssetRequest {
+                session_id: "preview-1".into(),
+                request_id: "request-1".into(),
+                source_version: "version-1".into(),
+                asset_token: token,
+            }),
+            Err(PreviewAssetReadError::InvalidOrStale)
+        );
     }
 
     #[test]

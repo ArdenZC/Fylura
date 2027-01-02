@@ -20,6 +20,11 @@ const labels = {
   unknown: ["未知", "Unknown"], copy: ["复制", "Copy"], copy_replace: ["覆盖", "Replace"],
   move_to_trash: ["安全回收", "Safe Trash"], create_directory: ["创建目录", "Create folder"],
 };
+const progressLabels = {
+  enumerating: ["正在枚举", "Enumerating"],
+  hashing: ["正在核验内容", "Checking content"],
+  revalidating: ["正在复核身份", "Revalidating identities"],
+};
 const dispose = (id: string) => api.disposeTree(id).catch(() => undefined);
 
 export function TreeSync({ sources, ready, locked, onBusy }: Props) {
@@ -93,8 +98,8 @@ export function TreeSync({ sources, ready, locked, onBusy }: Props) {
   }
   if (!scope || !items) return <div className="u3-compare-controls">
     {pending && <span role="status">{zh
-      ? `两侧已核验 ${pending.verified.toLocaleString()} 项，共 ${pending.verifiedBytes.toLocaleString()} 字节。尚未生成计划。每次最多读取 4 GiB，限时 30 秒。`
-      : `Verified ${pending.verified.toLocaleString()} entries and ${pending.verifiedBytes.toLocaleString()} bytes across both sides. No plan yet. Each pass allows 4 GiB and 30 seconds.`}</span>}
+      ? `${progressLabels[pending.phase][0]}，两侧已发现 ${pending.observed.toLocaleString()} 项，已核验 ${pending.verified.toLocaleString()} 个文件，共 ${pending.verifiedBytes.toLocaleString()} 字节。尚未生成计划。每次最多读取 4 GiB，限时 30 秒。`
+      : `${progressLabels[pending.phase][1]}. Found ${pending.observed.toLocaleString()} entries. Verified ${pending.verified.toLocaleString()} files and ${pending.verifiedBytes.toLocaleString()} bytes across both sides. No plan yet. Each pass allows 4 GiB and 30 seconds.`}</span>}
     {!busy && <button disabled={locked || !ready} onClick={scan}>
       {pending ? (zh ? "继续核验" : "Continue verification") : (zh ? "核验并规划整树同步" : "Verify and plan tree sync")}
     </button>}

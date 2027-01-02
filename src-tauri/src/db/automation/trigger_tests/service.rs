@@ -2,7 +2,14 @@ use super::*;
 
 #[test]
 fn review_suppression_consumes_exact_cause_and_never_refreshes_decisions() {
-    for status in ["draft", "building", "ready", "executing"] {
+    for status in [
+        "draft",
+        "building",
+        "ready",
+        "executing",
+        "partially_completed",
+        "stale",
+    ] {
         let f = Fixture::new();
         let db = f.db();
         let i = intent(&f, schedule("UTC", "09:00", &[1, 2, 3, 4, 5, 6, 7]));
@@ -49,6 +56,38 @@ fn review_suppression_consumes_exact_cause_and_never_refreshes_decisions() {
             .unwrap();
         assert_eq!(count, 0);
     }
+}
+
+#[test]
+fn terminal_manual_plan_cannot_hide_an_older_review_owner() {
+    let f = Fixture::new();
+    let db = f.db();
+    let i = intent(&f, schedule("UTC", "09:00", &[1, 2, 3, 4, 5, 6, 7]));
+    let older = db
+        .run_automation_intent_manual(request(&i, "first"))
+        .unwrap()
+        .result_plan_id
+        .unwrap();
+    let newer = db
+        .run_automation_intent_manual(request(&i, "second"))
+        .unwrap()
+        .result_plan_id
+        .unwrap();
+    assert_ne!(older, newer);
+    db.conn()
+        .unwrap()
+        .execute(
+            "UPDATE organization_plans SET status='completed' WHERE id=?1",
+            [&newer],
+        )
+        .unwrap();
+    let now = timestamp("2026-10-01T12:00:00Z");
+    force_due(db, &i.id, now - 10800);
+    let cause = db.select_automation_trigger(now).unwrap().0.unwrap();
+    let run = deliver(db, &cause, now);
+    assert_eq!(run.error_code.as_deref(), Some("automation_review_pending"));
+    assert_eq!(run.result_plan_id, Some(older));
+    assert_eq!(db.list_organization_plans().unwrap().len(), 2);
 }
 
 #[test]

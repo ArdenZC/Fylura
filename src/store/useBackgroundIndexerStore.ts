@@ -155,11 +155,16 @@ async function processBackgroundQueue() {
         dedupe: true
       };
       const start: ManagedScanStartDto = await tauriApi.startManagedScan(request);
+      if (runGeneration !== backgroundGeneration) {
+        const lateRun = start.runs.find(run => ["running", "queued", "cancelling"].includes(run.status));
+        if (lateRun) await tauriApi.cancelScanRun(lateRun.id).catch(reportBackgroundIndexerCancelFailure);
+        return;
+      }
       activeBackgroundSessionId = start.session.id;
       jobId = start.runs[0]?.id ?? start.session.id;
-      if (runGeneration !== backgroundGeneration) return;
       activeBackgroundJobId = jobId;
-      const session = await waitForManagedBackgroundSession(request, start);
+      const session = await waitForManagedBackgroundSession(runGeneration, start);
+      if (!session) return;
       if (session.status === "cancelled") return;
       // `requires_reconciliation` is an index-health signal, not a failed job: the run
       // finished and persisted what it observed. Treating it as a failure stopped the
@@ -200,7 +205,7 @@ async function processBackgroundQueue() {
       }
     } finally {
       const ownsRun = runGeneration === backgroundGeneration && activeBackgroundJobId === jobId;
-      if (activeBackgroundJobId === jobId) activeBackgroundJobId = null;
+      if (ownsRun) activeBackgroundJobId = null;
       if (ownsRun) activeBackgroundSessionId = null;
       if (ownsRun) {
         useBackgroundIndexerStore.setState((state) => ({
@@ -213,14 +218,16 @@ async function processBackgroundQueue() {
 }
 
 async function waitForManagedBackgroundSession(
-  request: ManagedScanRequest,
+  generation: number,
   initial: ManagedScanStartDto
-): Promise<ScanSessionDto> {
+): Promise<ScanSessionDto | null> {
   let current = initial.session;
   while (!["cancelled", "completed", "completed_with_warnings", "failed", "interrupted", "requires_reconciliation"].includes(current.status)) {
     await delay(250);
-    const snapshot = await tauriApi.startManagedScan(request);
-    current = snapshot.session;
+    if (backgroundGeneration !== generation || activeBackgroundSessionId !== current.id) return null;
+    const snapshot = await tauriApi.getManagedScanSnapshot(current.id);
+    if (backgroundGeneration !== generation || activeBackgroundSessionId !== current.id) return null;
+    if (snapshot.session.id === current.id && snapshot.session.revision >= current.revision) current = snapshot.session;
   }
   return current;
 }

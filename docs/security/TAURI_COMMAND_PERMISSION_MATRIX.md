@@ -273,11 +273,11 @@ compatibility contract.
 | `get_manual_rename_operation_previews` | `read_only` | main | Preview up to 500 explicitly chosen basenames with parent identity and conflict checks | default | no | manual rename authority tests |
 | `get_permanent_delete_operation_preview` | `read_only` | main | Build a backend-authoritative Permanent Delete preview for one current File Library file; never executes deletion | default | no | R-FL-01 T10-T12 tests |
 | `get_operation_previews_for_selection` | `read_only` | main | Read operation previews for an authoritative File Library selection | default | no | operation queue selection tests |
-| `execute_moves` | `filesystem_mutation` | main | Move/rename files | default | yes | filesystem safety tests |
-| `materialize_provider_preview` | `filesystem_mutation` | main | Explicitly download provider/iCloud bytes for an authoritative preview; never accepts a renderer path | default | yes | provider materialization contract tests |
+| `execute_moves` | `filesystem_mutation` | main | Move/rename files with optional materialization operationOwner for cancellation only | default | yes | filesystem safety tests |
+| `materialize_provider_preview` | `filesystem_mutation` | main | Explicitly download provider/iCloud bytes for an authoritative preview with optional cancellation owner and no renderer path | default | yes | provider materialization contract tests |
 | `restore_moves` | `filesystem_mutation` | main | Restore files | default | yes | identity/restore tests |
 | `resolve_operation_recovery` | `filesystem_mutation` | main | Resolve a manual-review recovery object through the existing operation journal | default | yes | recovery action tests |
-| `cancel_operations` | `main_state_mutation` | main | Cancel file operation job | default | yes | command permission contract |
+| `cancel_operations` | `main_state_mutation` | main | Cancel a file operation, scoped by operationOwner across materialization when supplied | default | yes | command permission contract |
 | `start_storage_cleanup_scan` | `main_state_mutation` | main | Start cleanup analysis | default | yes | cleanup state tests |
 | `get_storage_cleanup_scan_status` | `read_only` | main | Read cleanup status | default | no | capability allow-list |
 | `get_storage_cleanup_candidate_page` | `read_only` | main | Read cleanup candidates | default | no | capability allow-list |

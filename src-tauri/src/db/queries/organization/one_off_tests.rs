@@ -77,6 +77,7 @@ impl Fixture {
                     &settings,
                     &policy,
                     || true,
+                    &|| false,
                 )
                 .unwrap();
         }
@@ -617,6 +618,7 @@ fn one_off_policy_revocation_prevents_assessment_publication() {
         &settings,
         "fixture-policy",
         || calls.fetch_add(1, Ordering::SeqCst) == 0,
+        &|| false,
     );
     assert!(result.unwrap_err().to_string().contains("policy_changed"));
     let count: i64 =
@@ -957,6 +959,7 @@ fn one_off_uncertain_and_unanalyzable_items_are_not_approved_or_reported_as_anal
                 &settings,
                 "fixture-policy",
                 || true,
+                &|| false,
             )
             .unwrap();
         assert_eq!(result.queued_count, i64::from(analyzed));

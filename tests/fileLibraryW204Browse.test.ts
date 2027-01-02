@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { FileWorkspaceApi } from "../src/api/fileWorkspaceApi";
+import { fileWorkspaceApi, type FileWorkspaceApi } from "../src/api/fileWorkspaceApi";
 import { fileManagementApi, type KnownLocation } from "../src/api/fileManagementApi";
 import { FileWorkspaceController, WorkspaceSession } from "../src/fileWorkspace";
 import { makeTranslator } from "../src/i18n";
@@ -1132,6 +1132,45 @@ describe("W2-04 Browse source owner contracts", () => {
     await act(async () => mounted.source().setQueryText("notes.md"));
     await settleSourceOwner();
     expect(mounted.source().selectedCount).toBe(0);
+  });
+
+  it("limits range and marquee selection to visible session entries", async () => {
+    const initialEntries = ["first", "hidden", "last"].map(entryId => browseEntry({
+      ref: { kind: "ephemeral", browseSessionId: "session-1", entryId },
+      name: entryId, isHidden: entryId === "hidden"
+    }));
+    const mounted = await mountSourceOwner(sourceOwnerApi({ initialEntries }).api, "win32", false);
+    await act(async () => { await mounted.experience.openBrowse({ platform: "windows", routingHint: "range-hidden" }); });
+    await settleSourceOwner();
+    await act(async () => mounted.source().selectEntry("last", "replace"));
+    await act(async () => mounted.source().selectEntry("first", "range"));
+    expect([...mounted.source().selectedIds]).toEqual(["first", "last"]);
+    expect(mounted.source().selectedEntryRefs).toEqual([initialEntries[0].ref, initialEntries[2].ref]);
+    await act(async () => mounted.source().selectIds(["hidden", "first"]));
+    expect([...mounted.source().selectedIds]).toEqual(["first"]);
+  });
+
+  it.each(["select", "clear", "select-again"])("releases an older whole-directory snapshot after %s", async action => {
+    const first = deferred<{ snapshotId: string; count: number; fileCount: number; directoryCount: number }>();
+    const snapshot = { snapshotId: "earlier", count: 40, fileCount: 40, directoryCount: 0 };
+    const create = vi.spyOn(fileWorkspaceApi, "browseSelectionSnapshotCreate")
+      .mockImplementationOnce(() => first.promise)
+      .mockResolvedValueOnce({ ...snapshot, snapshotId: "latest" });
+    const release = vi.spyOn(fileWorkspaceApi, "browseSelectionSnapshotRelease").mockResolvedValue(undefined);
+    const mounted = await mountSourceOwner(sourceOwnerApi({ initialEntries: [browseEntry()] }).api);
+    await act(async () => { await mounted.experience.openBrowse({ platform: "windows", routingHint: "late-all" }); });
+    await settleSourceOwner();
+    await act(async () => mounted.source().selectAllDirectory());
+    expect(create).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      if (action === "select") mounted.source().selectEntry("entry-1", "replace");
+      else if (action === "clear") mounted.source().clearSelection();
+      else mounted.source().selectAllDirectory();
+    });
+    await act(async () => first.resolve(snapshot));
+    expect(release).toHaveBeenCalledWith({ sessionId: "session-1", snapshotId: "earlier" });
+    expect(mounted.source().directorySelection?.snapshotId).toBe(action === "select-again" ? "latest" : undefined);
+    expect(mounted.source().selectedCount).toBe(action === "select-again" ? 40 : action === "select" ? 1 : 0);
   });
 
   it("keeps the Browse range anchor stable across repeated and reverse range operations", async () => {

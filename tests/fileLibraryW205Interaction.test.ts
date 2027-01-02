@@ -152,6 +152,20 @@ async function mountSharedList(interaction: ReturnType<typeof createBrowseIntera
 }
 
 describe("W2-05 interaction convergence", () => {
+  it("does not announce the loaded Browse page as the count of a directory-wide action", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const source = browseSource([adaptBrowseEntry(browseEntry("first"))], {
+      hasMore: true, enumerationState: "partial",
+      collection: { source: "browse", provenance: { completion: "partial" } }
+    });
+    await mountSharedList(createBrowseInteractionProjection(source));
+    const selectAll = container!.querySelector<HTMLInputElement>(".shared-file-list-select-all")!;
+    expect(selectAll.getAttribute("aria-label")).toBe(t("librarySelectAllMatching"));
+    expect(selectAll.title).toBe(t("librarySelectAllMatching"));
+    await act(async () => selectAll.click());
+    expect(source.selectAllDirectory).toHaveBeenCalledOnce();
+  });
+
   it("selects a Browse folder immediately and opens only on double-click", () => {
     const folder = adaptBrowseEntry(browseEntry("docs", "directory"));
     const click = new MouseEvent("click", { detail: 1 });

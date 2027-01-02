@@ -11,9 +11,9 @@ export interface TransferTicket { id: string; name: string; path: string; isDire
 export interface PersistentBasketEntry {
   id: string; name: string; path: string; isDirectory: boolean;
   status: "available" | "changed" | "unavailable" | "offline";
-  size?: number | null; modifiedMs?: number | null;
+  size?: number | null; modifiedMs?: number | null; revision?: string;
 }
-export interface PersistentBasketPage { entries: PersistentBasketEntry[]; total: number }
+export interface PersistentBasketPage { entries: PersistentBasketEntry[]; total: number; membershipRevision?: string | null }
 export interface TransferPreviewRequest {
   ticketIds: string[];
   action: TransferAction;
@@ -44,7 +44,7 @@ export interface TreeSyncItem {
   state: "first" | "changedLeft" | "changedRight" | "deletedLeft" | "deletedRight" | "both" | "conflict" | "deleteConflict" | "unknown";
 }
 export type TreeSyncScan = {items: TreeSyncItem[]; visible: [number, number]; hidden: [number, number]; mirrorAllowed: boolean};
-export type TreeSyncProgress = { cursor: string; verified: number; verifiedBytes: number };
+export type TreeSyncProgress = { cursor: string; phase: "enumerating" | "hashing" | "revalidating"; observed: number; verified: number; verifiedBytes: number };
 export type TreeSyncRoot = Pick<TransferBrowseDestination, "sessionId" | "pathRef">;
 export interface TransferTask extends TransferControlStatus {
   previewId: string;

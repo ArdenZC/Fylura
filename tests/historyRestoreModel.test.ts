@@ -43,6 +43,18 @@ function log(id: string, overrides: Partial<OperationLog> = {}): OperationLog {
 }
 
 describe("history restore truth model", () => {
+  it("keeps review-only batches and unresolved restores visible under Needs Review", () => {
+    const pending = log("review", { status: "manual_review", restore_status: "manual_review" });
+    const restore = log("restore", { restore_status: "manual_review" });
+    expect(resolveHistoryBatchExecutionState([pending])).toBe("manual_review");
+    expect(resolveHistoryBatchState([restore])).toBe("manual_review");
+    expect(resolveHistoryBatchExecutionState([pending, log("ok")])).toBe("partial");
+    expect(historyFilterMatchesLog(pending, "needsReview")).toBe(true);
+    expect(historyFilterMatchesLog(restore, "needsReview")).toBe(true);
+    expect(isRestorableLog(pending)).toBe(false);
+    expect(isRestorableLog(restore)).toBe(false);
+  });
+
   it("keeps generic file operations separate from AI source and distinguishes restore lifecycle from final state", () => {
     const copy = log("copy", { operation_type: "copy" });
     const create = log("create", { operation_type: "create_file" });

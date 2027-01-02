@@ -17,7 +17,7 @@ import {
   useFileLibrarySelectionStore,
   useFileLibraryTagStore
 } from "../src/store/useFileLibraryV2Store";
-import type { FileLibraryDetail, FileQueryRequestV2, FileQueryResponseV2, FileQuerySpecV2, LibrarySelectionV1 } from "../src/types/domain";
+import type { FileLibraryDetail, FileQueryRequestV2, FileQueryResponseV2, FileQuerySpecV2, LibrarySelectionV1, ResolveFileLibraryExactCountResponseV2 } from "../src/types/domain";
 import { ManagedLibraryFixture } from "./managedLibraryFixture";
 
 const api = vi.hoisted(() => ({
@@ -237,6 +237,56 @@ afterEach(() => {
 });
 
 describe("Task 06 File Library handoff interactions", () => {
+  it("shows a nonempty query page while its exact count is deferred", async () => {
+    const count = deferred<ResolveFileLibraryExactCountResponseV2>();
+    useFileLibraryQueryStore.getState().setSpec({ ...defaultFileLibraryQuerySpec, text: "one" });
+    api.query.mockImplementation(async (request: FileQueryRequestV2) => response(request, {
+      queryFingerprint: "matching", totalCount: null, countState: "deferred", countToken: "pending"
+    }));
+    api.exactCount.mockReturnValue(count.promise);
+    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(ManagedLibraryFixture) })));
+    expect(api.exactCount).toHaveBeenCalledWith(expect.objectContaining({ countToken: "pending" }));
+    expect(container.querySelector('[data-library-row="file-one"]')).not.toBeNull();
+    expect(container.textContent).not.toContain(chrome.t("libraryNoSearchTitle"));
+    expect(container.querySelector(".shared-file-list-select-all")?.getAttribute("aria-label")).toBe(chrome.t("librarySelectAllMatching"));
+    await act(async () => count.resolve({
+      version: 2, requestId: api.exactCount.mock.calls[0][0].requestId,
+      queryFingerprint: "matching", snapshotRevision: 7, totalCount: 1, countState: "exact"
+    }));
+    expect(container.querySelector(".shared-file-list-select-all")?.getAttribute("aria-label")).toBe(chrome.t("statusSelectAllMatching").replace("{count}", "1"));
+    expect(container.querySelector('[data-library-row="file-one"]')).not.toBeNull();
+  });
+
+  it("keeps the empty search guidance for an exact zero", async () => {
+    useFileLibraryQueryStore.getState().setSpec({ ...defaultFileLibraryQuerySpec, text: "missing" });
+    api.query.mockImplementation(async (request: FileQueryRequestV2) => response(request, {
+      totalCount: 0, files: [], resultState: "empty"
+    }));
+    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(ManagedLibraryFixture) })));
+    expect(container.textContent).toContain(chrome.t("libraryNoSearchTitle"));
+    expect(container.querySelector('[data-library-row]')).toBeNull();
+    expect(api.exactCount).not.toHaveBeenCalled();
+  });
+
+  it("clears the executable previous scope when root resolution fails and retries the same scope", async () => {
+    await act(async () => root.render(createElement(ChromeProvider, { value: chrome, children: createElement(ManagedLibraryFixture) })));
+    await vi.waitFor(() => expect(api.query).toHaveBeenCalledTimes(1));
+    api.listRoots.mockRejectedValueOnce(new Error("roots unavailable"));
+    await act(async () => {
+      useFileLibrarySelectionStore.getState().setExplicit(["old-file"], "old-file");
+      useManagedScope.setState({ scope: { kind: "roots", roots: ["C:/Data"] } });
+    });
+    await vi.waitFor(() => expect(useFileLibrarySelectionStore.getState().selection).toBeNull());
+    expect(useFileLibraryResultStore.getState().files).toEqual([]);
+    expect(useFileLibraryQueryStore.getState().spec.scope).toEqual({ kind: "roots", scanRootIds: [] });
+    expect(api.query).toHaveBeenCalledTimes(1);
+    const retry = [...container.querySelectorAll("button")].find((button) => button.textContent === chrome.t("libraryRetry"));
+    expect(retry).toBeDefined();
+    await act(async () => retry!.click());
+    await vi.waitFor(() => expect(api.query).toHaveBeenCalledTimes(2));
+    expect(useFileLibraryQueryStore.getState().spec.scope).toEqual({ kind: "roots", scanRootIds: ["root-one"] });
+  });
+
   it("mounts Library Mode in Strict Mode and issues one request for each committed query intent", async () => {
     await act(async () => {
       root.render(createElement(StrictMode, null, createElement(ChromeProvider, { value: chrome, children: createElement(ManagedLibraryFixture) })));

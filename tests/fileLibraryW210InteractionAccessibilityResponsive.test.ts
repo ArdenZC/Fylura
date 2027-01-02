@@ -114,7 +114,10 @@ describe("W2-10 interaction/accessibility/responsive integration contracts", () 
     expect(browseMode).toContain("onOpenContextMenu={() => openFocusedContextMenu()}");
     expect(browseMode).toContain("handleRowContextMenu(event, entry)");
     expect(browseMode).toContain('ariaLabel={t("browseContextMenu")}');
-    expect(grid).toContain('interaction.source === "browse" && interaction.hasMore ? undefined : rowCount');
+    const adapters = read("src/views/fileLibrary/list/interactionAdapters.ts");
+    expect(adapters).toContain('rowCountIsExact: !source.hasMore && source.collection?.provenance.completion === "complete"');
+    expect(adapters).toContain('source.collection.provenance.knownCount === rowCount');
+    expect(grid).toContain('aria-rowcount={interaction.rowCountIsExact ? rowCount : undefined}');
     expect(grid).toContain("aria-colindex={columnIndex + 1}");
   });
 

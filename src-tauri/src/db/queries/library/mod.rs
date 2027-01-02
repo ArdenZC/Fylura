@@ -1076,6 +1076,21 @@ impl Database {
         Ok(detail)
     }
 
+    pub(crate) fn library_observation_is_current(
+        &self,
+        file_id: &str,
+        path: &std::path::Path,
+        identity: &crate::fs_safety::PhysicalFileIdentity,
+    ) -> Result<bool, DbError> {
+        let id = validate_file_id(file_id)?;
+        let mut conn = self.conn()?;
+        let tx = conn.transaction()?;
+        let bound:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM files WHERE id=?1 AND path=?2 AND is_dir=0 AND is_stale=0)",params![id,path.to_str()],|row|row.get(0))?;
+        Ok(bound
+            && super::library_identity::verify_legacy_source_identity_tx(&tx, &id, Some(identity))?
+                .is_some())
+    }
+
     pub fn resolve_file_library_path(&self, file_id: &str) -> Result<String, DbError> {
         let file_id = validate_file_id(file_id)?;
         let conn = self.conn()?;
@@ -3505,7 +3520,60 @@ mod tests {
             );
         }
 
+        // A64. Removing the first matching tag must not shrink the second write.
+        let pair = ["First", "Second"].map(|name| {
+            db.create_user_tag(CreateUserTagRequest {
+                display_name: name.into(),
+                color_token: "blue".into(),
+            })
+            .unwrap()
+            .id
+        });
+        db.mutate_file_user_tags(MutateFileUserTagsRequest {
+            selection: LibrarySelectionV1::Explicit {
+                file_ids: vec!["library-file-b".into()],
+            },
+            tag_ids: pair.to_vec(),
+            operation: UserTagMutationOperation::Add,
+            expected_count: Some(1),
+        })
+        .unwrap();
+        let mut query = tagged_query_spec(&pair[0]);
+        query.filters.tags_all_of = pair.to_vec();
+        let first = db
+            .query_file_library_v2(FileQueryRequestV2 {
+                version: 2,
+                request_id: "multi-tag-freeze".into(),
+                query: query.clone(),
+                page_size: 1,
+                cursor: None,
+            })
+            .unwrap();
+        let removed = db
+            .mutate_file_user_tags(MutateFileUserTagsRequest {
+                selection: LibrarySelectionV1::AllMatching {
+                    query: Box::new(query),
+                    query_fingerprint: first.query_fingerprint,
+                    snapshot_revision: first.snapshot_revision,
+                    excluded_file_ids: vec![],
+                },
+                tag_ids: pair.to_vec(),
+                operation: UserTagMutationOperation::Remove,
+                expected_count: Some(1),
+            })
+            .unwrap();
+        assert_eq!(removed.applied_count, 2);
+        assert_eq!(removed.revision, first.snapshot_revision + 1);
         let conn = Connection::open(&path).expect("reopen library test database");
+        assert_eq!(
+            conn.query_row(
+                "SELECT COUNT(*) FROM file_user_tags WHERE tag_id IN (?1,?2)",
+                params![pair[0], pair[1]],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
         conn.execute("DELETE FROM files WHERE id = 'library-file-a-renamed'", [])
             .expect("delete tagged file");
         let tag_usage: i64 = conn

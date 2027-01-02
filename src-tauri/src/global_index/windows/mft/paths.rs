@@ -25,6 +25,7 @@ fn pending_cost(r: &MftRecord) -> usize {
 
 pub(super) struct MftPathResolver {
     root: String,
+    ntfs: bool,
     directory_paths: HashMap<String, String>,
     pending_by_parent: HashMap<String, Vec<MftRecord>>,
     pub(super) pending_records: usize,
@@ -33,9 +34,10 @@ pub(super) struct MftPathResolver {
 }
 
 impl MftPathResolver {
-    pub(super) fn new(root: &str) -> Self {
+    pub(super) fn new(root: &str, ntfs: bool) -> Self {
         Self {
             root: root.to_owned(),
+            ntfs,
             directory_paths: HashMap::new(),
             pending_by_parent: HashMap::new(),
             pending_records: 0,
@@ -68,22 +70,30 @@ impl MftPathResolver {
             if cancel.load(Ordering::Acquire) {
                 return Err(GlobalIndexError::Paused);
             }
-            if record.name.is_empty() {
-                continue;
-            }
             let is_directory = record.attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
-            let is_root_directory = is_directory
-                && (is_ntfs_root_reference(&record.file_reference)
-                    || record.name == "."
-                    || record.parent_reference == record.file_reference);
+            // Only NTFS record 5 can anchor a drive. A self-parenting row
+            // elsewhere must not release its deferred children at the root.
+            let is_root_directory =
+                self.ntfs && is_directory && is_ntfs_root_reference(&record.file_reference);
+            if !is_root_directory
+                && (record.file_reference == record.parent_reference
+                    || matches!(record.name.as_str(), "" | "." | "..")
+                    || record.name.contains(['/', '\\', '\0']))
+            {
+                return Err(mft_integrity_error("invalid MFT child or parent binding"));
+            }
             let path = if is_root_directory {
                 Some(self.root.clone())
-            } else if is_ntfs_root_reference(&record.parent_reference) {
+            } else if self.ntfs && is_ntfs_root_reference(&record.parent_reference) {
                 Some(join_windows_path(&self.root, &record.name))
             } else {
                 self.directory_paths
                     .get(&record.parent_reference)
                     .map(|parent| join_windows_path(parent, &record.name))
+                    .or_else(|| {
+                        super::extend_parent(&self.root, self.ntfs, &record.parent_reference)
+                            .map(|parent| join_windows_path(&parent, &record.name))
+                    })
             };
             let Some(path) = path else {
                 let cost = pending_cost(&record);
@@ -153,8 +163,49 @@ mod tests {
         }
     }
     #[test]
+    fn malformed_directory_cannot_seed_a_second_volume_root() {
+        for (parent, name) in [
+            ("000100000000001a", "loop"),
+            ("0001000000000005", "."),
+            ("0001000000000005", ""),
+            ("0001000000000005", ".."),
+            ("0001000000000005", "a\\b"),
+        ] {
+            let mut paths = MftPathResolver::new("C:\\", true);
+            let mut record = entry(parent, name);
+            record.file_reference = "000100000000001a".into();
+            assert!(paths
+                .push(entry(&record.file_reference, "child"))
+                .is_empty());
+            let mut emitted = Vec::new();
+            let result = paths.resolve(record, &AtomicBool::new(false), |_, path| {
+                emitted.push(path);
+                Ok(())
+            });
+            assert!(
+                matches!(result, Err(GlobalIndexError::RebuildRequired(_))),
+                "{name:?} {emitted:?}"
+            );
+            assert!(emitted.is_empty());
+            assert_eq!(paths.pending_records, 1);
+        }
+    }
+
+    #[test]
+    fn only_the_real_root_record_can_be_self_parented() {
+        let mut paths = MftPathResolver::new("C:\\", true);
+        let mut root = entry("0001000000000005", ".");
+        root.file_reference.clone_from(&root.parent_reference);
+        assert_eq!(paths.push(root)[0].1, "C:\\");
+        assert_eq!(
+            paths.push(entry("0001000000000005", "data"))[0].1,
+            "C:\\data"
+        );
+    }
+
+    #[test]
     fn conflicting_directory_spellings_cannot_redirect_subsequent_children() {
-        let mut paths = MftPathResolver::new("C:\\");
+        let mut paths = MftPathResolver::new("C:\\", true);
         let mut folder = entry("0000000000000005", "10");
         folder.name = "Data".into();
         assert_eq!(paths.push(folder.clone()).len(), 1);
@@ -167,7 +218,7 @@ mod tests {
     #[test]
     fn rejects_over_budget_before_emission_or_checkpoint() {
         for which in 0..3 {
-            let mut paths = MftPathResolver::new("C:\\");
+            let mut paths = MftPathResolver::new("C:\\", true);
             match which {
                 0 => paths.pending_records = PENDING_LIMIT,
                 1 => paths.pending_bytes = PENDING_BYTES,
@@ -189,9 +240,41 @@ mod tests {
         }
     }
     #[test]
+    fn omitted_ntfs_extend_parent_resolves_only_inside_the_reserved_volume_tree() {
+        let mut paths = MftPathResolver::new("C:\\", true);
+        let mut child = entry("0001000000000019", "nested");
+        child.attributes = 0;
+        assert!(paths.push(child).is_empty());
+        let mut folder = entry("000100000000000b", "$RmMetadata");
+        folder.file_reference = "0001000000000019".into();
+        let rows = paths.push(folder);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(paths.pending_records, 0);
+        assert_eq!(rows[1].1, r"C:\$Extend\$RmMetadata\nested");
+        assert!(crate::global_index::coverage::reserved_tree(
+            std::path::Path::new(&rows[1].1),
+            std::path::Path::new("C:\\"),
+            false
+        ));
+        let row = paths.push(entry("0b000000000001000000000000000000", "$Quota"));
+        assert_eq!(row[0].1, r"C:\$Extend\$Quota");
+        for (root, ntfs, parent) in [
+            ("C:\\", true, "0001000000000020"),
+            ("C:\\", true, "0b000000000001000100000000000000"),
+            ("C:\\", false, "000100000000000b"),
+            (r"C:\Documents", true, "000100000000000b"),
+            (r"\\host\share", true, "000100000000000b"),
+        ] {
+            let mut other = MftPathResolver::new(root, ntfs);
+            assert!(other.push(entry(parent, "$Quota")).is_empty());
+            assert_eq!(other.pending_records, 1);
+        }
+    }
+
+    #[test]
     #[ignore = "explicit synthetic 100k cancellation checkpoint measurement"]
     fn profile_100k_mft_release_cancel() {
-        let mut paths = MftPathResolver::new("C:\\");
+        let mut paths = MftPathResolver::new("C:\\", true);
         let cancel = AtomicBool::new(false);
         for i in 0..100_000 {
             let mut child = entry("10", &format!("file{i}"));
@@ -218,7 +301,7 @@ mod tests {
     #[test]
     fn releasing_children_refunds_budget_and_observes_cancel_during_fanout() {
         for cancel_now in [true, false] {
-            let mut paths = MftPathResolver::new("C:\\");
+            let mut paths = MftPathResolver::new("C:\\", true);
             for name in ["20", "21", "22"] {
                 paths.push(entry("10", name));
             }

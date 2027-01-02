@@ -107,6 +107,7 @@ Var ZC_LIFECYCLE_STOP_OK
 Var ZC_LIFECYCLE_PREVIEW_OK
 Var ZC_UNINSTALL_RECOVERY_DONE
 Var ZC_UNINSTALL_ORIGINAL_SERVICE
+Var ZC_UNINSTALL_SERVICE_HANDLE
 Var ZC_UNINSTALL_ORIGINAL_SERVICE_WAS_RUNNING
 Var ZC_UNINSTALL_SERVICE_STATE_CAPTURED
 Var ZC_UNINSTALL_PREDELETE_EVIDENCE_CAPTURED
@@ -1620,18 +1621,46 @@ Function un.VerifyZenCanvasPreviewRecovery
   StrCpy $ZC_UNINSTALL_PREVIEW_RECOVERED 1
 FunctionEnd
 
+Function un.CloseCapturedZenCanvasService
+  ${If} $ZC_UNINSTALL_SERVICE_HANDLE != 0
+    System::Call 'advapi32::CloseServiceHandle(p $ZC_UNINSTALL_SERVICE_HANDLE) i.r4'
+    StrCpy $ZC_UNINSTALL_SERVICE_HANDLE 0
+  ${EndIf}
+FunctionEnd
+
 Function un.CaptureZenCanvasOriginalServiceState
   StrCpy $ZC_UNINSTALL_ORIGINAL_SERVICE 0
   StrCpy $ZC_UNINSTALL_ORIGINAL_SERVICE_WAS_RUNNING 0
   StrCpy $ZC_UNINSTALL_SERVICE_STATE_CAPTURED 0
-  Call un.ReadZenCanvasIndexServiceOwnership
-  ${If} $ZC_INDEX_SERVICE_OWNERSHIP == 0
+  StrCpy $ZC_UNINSTALL_SERVICE_HANDLE 0
+  ; Acquire DELETE on this SCM object before checking ownership. A held
+  ; service handle prevents deletion/recreation under the captured name.
+  System::Call 'advapi32::OpenSCManagerW(p 0, p 0, i ${ZC_SERVICE_RUNTIME_SC_MANAGER_CONNECT}) p.r1'
+  ${If} $1 == 0
+    Goto un_capture_service_failed
+  ${EndIf}
+  StrCpy $0 "${ZC_INDEX_SERVICE_NAME}"
+  System::Call 'advapi32::OpenServiceW(p r1, w r0, i 0x00010000) p.r2 ?e'
+  Pop $3
+  StrCpy $ZC_UNINSTALL_SERVICE_HANDLE $2
+  System::Call 'advapi32::CloseServiceHandle(p r1) i.r4'
+  ${If} $4 == 0
+    Goto un_capture_service_failed
+  ${EndIf}
+  ${If} $ZC_UNINSTALL_SERVICE_HANDLE == 0
+    ${If} $3 != 1060
+      Goto un_capture_service_failed
+    ${EndIf}
+    Call un.ReadZenCanvasIndexServiceOwnership
+    ${If} $ZC_INDEX_SERVICE_OWNERSHIP != 0
+      Goto un_capture_service_failed
+    ${EndIf}
     StrCpy $ZC_UNINSTALL_SERVICE_STATE_CAPTURED 1
     Return
   ${EndIf}
+  Call un.ReadZenCanvasIndexServiceOwnership
   ${If} $ZC_INDEX_SERVICE_OWNERSHIP != 1
-    MessageBox MB_ICONSTOP|MB_OK "The Fylura Global Index service ownership could not be verified safely. Uninstall was not changed." /SD IDOK
-    Abort
+    Goto un_capture_service_failed
   ${EndIf}
   StrCpy $ZC_UNINSTALL_ORIGINAL_SERVICE 1
   Call un.ReadZenCanvasIndexServiceRuntimeState
@@ -1641,9 +1670,15 @@ Function un.CaptureZenCanvasOriginalServiceState
   ${ElseIf} $ZC_INDEX_SERVICE_RUNTIME_STATE == 2
     StrCpy $ZC_UNINSTALL_SERVICE_STATE_CAPTURED 1
   ${Else}
-    MessageBox MB_ICONSTOP|MB_OK "The original Fylura Global Index service state could not be determined safely. Uninstall was not changed." /SD IDOK
-    Abort
+    Goto un_capture_service_failed
   ${EndIf}
+  Return
+
+un_capture_service_failed:
+  Call un.CloseCapturedZenCanvasService
+  MessageBox MB_ICONSTOP|MB_OK "The original Fylura Global Index service ownership or state could not be verified safely. Uninstall was not changed." /SD IDOK
+  SetErrorLevel 2
+  Abort
 FunctionEnd
 
 ; Restore only the exact original uninstall service state. This function never
@@ -2133,31 +2168,41 @@ Function un.DeleteZenCanvasIndexService
   ; Failure is the default. The caller may continue only after this function
   ; proves the service absent or removes the exact current Fylura registration.
   StrCpy $ZC_UNINSTALL_SERVICE_CLEAN 0
+  ${If} $ZC_UNINSTALL_SERVICE_STATE_CAPTURED != 1
+    Goto un_delete_unverified
+  ${EndIf}
+  Call un.ReadZenCanvasIndexServiceRuntimeState
   Call un.ReadZenCanvasIndexServiceOwnership
-  ${If} $ZC_INDEX_SERVICE_OWNERSHIP == 0
+  ${If} $ZC_UNINSTALL_ORIGINAL_SERVICE == 0
+    ${If} $ZC_INDEX_SERVICE_RUNTIME_STATE != 4
+    ${OrIf} $ZC_INDEX_SERVICE_OWNERSHIP != 0
+      Goto un_delete_unverified
+    ${EndIf}
     StrCpy $ZC_UNINSTALL_SERVICE_CLEAN 1
     Return
   ${EndIf}
-  ${If} $ZC_INDEX_SERVICE_OWNERSHIP != 1
-    MessageBox MB_ICONSTOP|MB_OK "The Fylura Global Index service exists but its ImagePath is foreign or could not be verified. Uninstall is incomplete; the service was preserved." /SD IDOK
-    DetailPrint "Uninstall is incomplete; the Global Index service was preserved because ownership could not be verified."
+  ${If} $ZC_UNINSTALL_ORIGINAL_SERVICE != 1
+  ${OrIf} $ZC_UNINSTALL_SERVICE_HANDLE == 0
+  ${OrIf} $ZC_INDEX_SERVICE_RUNTIME_STATE != 2
+  ${OrIf} $ZC_INDEX_SERVICE_OWNERSHIP != 1
+    Goto un_delete_unverified
+  ${EndIf}
+  System::Call 'advapi32::DeleteService(p $ZC_UNINSTALL_SERVICE_HANDLE) i.r0'
+  Call un.CloseCapturedZenCanvasService
+  ${If} $0 == 0
+    MessageBox MB_ICONSTOP|MB_OK "The captured Fylura Global Index service could not be removed. Uninstall is incomplete." /SD IDOK
     SetErrorLevel 2
     Abort
   ${EndIf}
-  DetailPrint "Removing Fylura Global Index service registration..."
-  nsExec::ExecToStack '"$SYSDIR\sc.exe" delete "${ZC_INDEX_SERVICE_NAME}"'
-  Pop $0
-  Pop $1
-  ${If} $0 != 0
-    ${If} $0 != 1060
-      StrCpy $ZC_UNINSTALL_SERVICE_CLEAN 0
-      MessageBox MB_ICONSTOP|MB_OK "The Preview Handler registration was finalized as withdrawn, but the Fylura Global Index service could not be removed.$\r$\n$\r$\n$1" /SD IDOK
-      DetailPrint "Uninstall is incomplete; the Fylura Global Index service was not removed."
-      SetErrorLevel 2
-      Abort
-    ${EndIf}
-  ${EndIf}
+  Goto un_delete_verify
 
+un_delete_unverified:
+  Call un.CloseCapturedZenCanvasService
+  MessageBox MB_ICONSTOP|MB_OK "The Fylura Global Index service no longer matches the captured installation or stopped state. The service was preserved. Uninstall is incomplete." /SD IDOK
+  SetErrorLevel 2
+  Abort
+
+un_delete_verify:
   StrCpy $2 0
 un_delete_wait_loop:
   IntCmp $2 ${ZC_INDEX_SERVICE_CLEANUP_ATTEMPTS} un_delete_wait_timeout 0 0

@@ -300,10 +300,10 @@ pub fn cancel_analysis_run<R: Runtime>(
 ) -> Result<AnalysisRunDto, String> {
     require_main_window(&window)?;
     let run_id = run_id.trim();
-    manager.cancel(run_id);
     let run = db
         .request_analysis_cancellation(run_id)
         .map_err(|error| error.to_string())?;
+    manager.cancel(run_id);
     emit_run(&app, &run);
     Ok(run)
 }
@@ -539,16 +539,19 @@ fn normalize_analysis_request(request: &mut StartAnalysisRunRequest) -> Result<(
 }
 
 fn resolve_detector_ids(request: &StartAnalysisRunRequest) -> Result<Vec<(String, i64)>, String> {
+    let supports_scope = |id: &str| match request.scope.kind.as_str() {
+        "all_managed_file_library" => {
+            matches!(id, DUPLICATE_RECLAIMABLE_DETECTOR | LARGE_FILE_DETECTOR)
+        }
+        "explicit_enabled_scan_roots" => id == LARGE_FILE_DETECTOR,
+        "approved_cleanup_paths" => id != DUPLICATE_RECLAIMABLE_DETECTOR,
+        _ => false,
+    };
     let requested = if request.detector_ids.is_empty() {
         ALL_DETECTORS
             .iter()
             .copied()
-            .filter(|id| {
-                (request.scope.kind == "all_managed_file_library"
-                    && matches!(*id, DUPLICATE_RECLAIMABLE_DETECTOR | LARGE_FILE_DETECTOR))
-                    || (request.scope.kind == "approved_cleanup_paths"
-                        && *id != DUPLICATE_RECLAIMABLE_DETECTOR)
-            })
+            .filter(|id| supports_scope(id))
             .map(str::to_string)
             .collect::<Vec<_>>()
     } else {
@@ -561,28 +564,12 @@ fn resolve_detector_ids(request: &StartAnalysisRunRequest) -> Result<Vec<(String
         if !ALL_DETECTORS.contains(&detector_id) {
             return Err(format!("Unknown analysis detector: {detector_id}"));
         }
-        let supported = if request.scope.kind == "all_managed_file_library" {
-            matches!(
-                detector_id,
-                DUPLICATE_RECLAIMABLE_DETECTOR | LARGE_FILE_DETECTOR
-            )
-        } else {
-            detector_id != DUPLICATE_RECLAIMABLE_DETECTOR
-        };
-        if !supported {
+        if !supports_scope(detector_id) {
             return Err(format!(
                 "Analysis detector {detector_id} does not support the requested scope."
             ));
         }
         if seen.insert(detector_id.to_string()) {
-            if request.scope.kind == "approved_cleanup_paths"
-                && detector_id == DUPLICATE_RECLAIMABLE_DETECTOR
-            {
-                return Err(
-                    "Duplicate detector requires the all-managed healthy global authority scope."
-                        .to_string(),
-                );
-            }
             result.push((detector_id.to_string(), DETECTOR_VERSION));
         }
     }
@@ -604,7 +591,7 @@ fn spawn_analysis_run<R: Runtime>(
         let _guard = guard;
         let result = run_analysis_run(&app, &db, &manager, &run_id, &cancel_flag);
         if let Err(error) = result {
-            if let Err(failure) = db.fail_analysis_run(&run_id, "analysis_worker_failed", &error) {
+            if let Err(failure) = finish_worker_error(&db, &run_id, &cancel_flag, &error) {
                 eprintln!("Analysis failure could not be persisted for {run_id}: {failure}");
             }
             if let Ok(run) = db.get_analysis_run(&run_id) {
@@ -613,6 +600,19 @@ fn spawn_analysis_run<R: Runtime>(
         }
     });
     Ok(())
+}
+
+fn finish_worker_error(
+    db: &Database,
+    run_id: &str,
+    cancel_flag: &AtomicBool,
+    error: &str,
+) -> Result<AnalysisRunDto, crate::db::DbError> {
+    // Lifecycle shutdown can signal the local token without an IPC request.
+    if cancel_flag.load(Ordering::Acquire) {
+        db.request_analysis_cancellation(run_id)?;
+    }
+    db.fail_analysis_run(run_id, "analysis_worker_failed", error)
 }
 
 fn run_analysis_run<R: Runtime>(
@@ -811,9 +811,12 @@ fn run_analysis_run<R: Runtime>(
         }
     }
 
-    run = db
-        .get_analysis_run(run_id)
-        .map_err(|error| error.to_string())?;
+    run = if cancel_flag.load(Ordering::Acquire) {
+        db.request_analysis_cancellation(run_id)
+    } else {
+        db.get_analysis_run(run_id)
+    }
+    .map_err(|error| error.to_string())?;
     let phase = db
         .checkpoint_analysis_run(
             run_id,
@@ -1020,8 +1023,12 @@ fn build_cleanup_with_usage(
     cancel_flag: &Arc<AtomicBool>,
     storage_usage: &mut Option<storage_analyzer::usage::StorageUsage>,
 ) -> Result<Vec<(String, FindingDraft)>, String> {
-    if run.scope.get("kind").and_then(Value::as_str) == Some("all_managed_file_library") {
-        return build_managed_large_file_findings(db, run, cancel_flag);
+    match run.scope.get("kind").and_then(Value::as_str) {
+        Some("all_managed_file_library" | "explicit_enabled_scan_roots") => {
+            return build_managed_large_file_findings(db, run, cancel_flag);
+        }
+        Some("approved_cleanup_paths") => {}
+        _ => return Err("Unsupported analysis scope.".to_string()),
     }
     let paths = run
         .scope
@@ -1115,18 +1122,11 @@ fn build_managed_large_file_findings(
     run: &AnalysisRunDto,
     cancel_flag: &Arc<AtomicBool>,
 ) -> Result<Vec<(String, FindingDraft)>, String> {
-    let root_ids = run
-        .scope
-        .get("rootIds")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+    let root_ids: Vec<String> = serde_json::from_value(run.scope["rootIds"].clone())
+        .map_err(|_| "Invalid managed analysis roots.".to_string())?;
+    if root_ids.is_empty() || root_ids.iter().any(|id| id.trim().is_empty()) {
+        return Err("Managed analysis requires enabled roots.".to_string());
+    }
     let files = db
         .list_managed_files_for_analysis(&root_ids, LARGE_FILE_THRESHOLD as i64)
         .map_err(|error| error.to_string())?;
@@ -1234,7 +1234,14 @@ fn cleanup_finding(
     candidate: &StorageCandidate,
     metadata: Option<&fs::Metadata>,
 ) -> Result<FindingDraft, String> {
-    let identity = candidate_identity(&candidate.path, candidate.size, metadata);
+    let mut identity = candidate_identity(&candidate.path, candidate.size, metadata);
+    if metadata.is_some_and(fs::Metadata::is_dir)
+        && candidate.suggested_action == CleanupActionKind::MoveToTrash
+    {
+        identity["subtree"] = json!(storage_analyzer::cleanup_proof::directory_proof(Path::new(
+            &candidate.path
+        )));
+    }
     let identity_hash = blake3::hash(
         serde_json::to_string(&identity)
             .unwrap_or_default()
@@ -1409,10 +1416,10 @@ pub(crate) fn candidate_identity(
     let logical_size = metadata
         .filter(|item| item.is_file())
         .map(fs::Metadata::len);
-    let physical = if metadata.is_some_and(fs::Metadata::is_file) {
-        capture_analysis_identity(Path::new(path))
+    let physical = if metadata.is_some_and(|m| m.is_file() || m.is_dir()) {
+        crate::fs_safety::physical::capture_library_observation(Path::new(path))
             .ok()
-            .map(|identity| {
+            .map(|(_, identity)| {
                 json!({
                     "physicalKey": identity.physical_key,
                     "platformFileId": identity.platform_file_id,
@@ -1567,7 +1574,19 @@ fn approved_path_identity_matches(finding: &AnalysisFindingDto) -> bool {
         .and_then(Value::as_u64)
         .unwrap_or(size);
     let size_matches = metadata.is_dir() || metadata.len() == logical_size;
-    size_matches && candidate_identity(path, size, Some(&metadata)) == finding.identity_snapshot
+    let mut current = candidate_identity(path, size, Some(&metadata));
+    // AI can downgrade a previously eligible directory to reveal-only.
+    // Its original descendant proof remains part of the source identity.
+    if metadata.is_dir()
+        && (finding.action_kind == "safe_trash_candidate"
+            || finding.identity_snapshot.get("subtree").is_some())
+    {
+        let Some(proof) = storage_analyzer::cleanup_proof::directory_proof(Path::new(path)) else {
+            return false;
+        };
+        current["subtree"] = json!(proof);
+    }
+    size_matches && current == finding.identity_snapshot
 }
 
 fn deterministic_id(prefix: &str, value: &str) -> String {
@@ -1694,6 +1713,169 @@ mod tests {
             std::process::id(),
             COUNTER.fetch_add(1, AtomicOrdering::Relaxed)
         ))
+    }
+
+    #[test]
+    fn analysis_cancellation_releases_unclaimed_and_interrupted_worker_runs() {
+        let root = test_path("cancel-runs");
+        fs::create_dir_all(&root).unwrap();
+        let db = Database::open(root.join("analysis.sqlite3")).unwrap();
+        let request = StartAnalysisRunRequest {
+            scope: crate::db::AnalysisScopeRequest {
+                kind: "approved_cleanup_paths".into(),
+                paths: vec![root.to_string_lossy().into_owned()],
+                root_ids: vec![],
+            },
+            detector_ids: vec![CLEANUP_HEURISTICS_DETECTOR.into()],
+            request_key: None,
+        };
+        let detectors = resolve_detector_ids(&request).unwrap();
+        let start = || {
+            let admission = db.start_analysis_run(&request, &detectors).unwrap();
+            assert!(admission.created, "previous run still owns the scope");
+            admission.run.id
+        };
+        let queued = start();
+        let cancelled = db.request_analysis_cancellation(&queued).unwrap();
+        assert_eq!(cancelled.status, "cancelled");
+        assert!(cancelled.cancel_requested && cancelled.finished_at.is_some());
+        assert!(!cancelled.rerun_required);
+        assert!(db.claim_analysis_run(&queued).unwrap().is_none());
+        assert!(db.get_active_analysis_run().unwrap().is_none());
+        assert_eq!(
+            db.request_analysis_cancellation(&queued).unwrap().revision,
+            cancelled.revision
+        );
+        assert_eq!(
+            db.publish_analysis_run(&queued).unwrap(),
+            crate::db::AnalysisPublishOutcome::Cancelled
+        );
+        let detector = db.list_analysis_run_detectors(&queued).unwrap().remove(0);
+        assert_eq!(detector.status, "cancelled");
+        assert!(detector.finished_at.is_some());
+
+        let running = start();
+        let run = db.claim_analysis_run(&running).unwrap().unwrap();
+        assert_eq!(
+            db.request_analysis_cancellation(&running).unwrap().status,
+            "cancelling"
+        );
+        // The scanner can observe the committed request before the local token.
+        let token = Arc::new(AtomicBool::new(false));
+        let error = build_cleanup_findings(&db, &run, &token).unwrap_err();
+        let result = finish_worker_error(&db, &running, &token, &error).unwrap();
+        assert_eq!(result.status, "cancelled");
+        assert_eq!(result.error_code.as_deref(), Some("cancelled"));
+        assert_eq!(result.findings_published, 0);
+
+        let shutdown = start();
+        db.claim_analysis_run(&shutdown).unwrap().unwrap();
+        let result =
+            finish_worker_error(&db, &shutdown, &AtomicBool::new(true), "stopped").unwrap();
+        assert_eq!(result.status, "cancelled");
+        assert!(result.cancel_requested);
+
+        let failed = start();
+        db.claim_analysis_run(&failed).unwrap().unwrap();
+        let result = finish_worker_error(&db, &failed, &token, &error).unwrap();
+        assert_eq!(result.status, "failed");
+        assert_eq!(result.error_code.as_deref(), Some("analysis_worker_failed"));
+        assert_eq!(result.error_message.as_deref(), Some(error.as_str()));
+        assert!(db.get_active_analysis_run().unwrap().is_none());
+        drop(db);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn analysis_explicit_roots_only_report_large_files_in_the_selected_managed_roots() {
+        let root = test_path("managed-subset");
+        fs::create_dir_all(&root).unwrap();
+        let db = Database::open(root.join("analysis.sqlite3")).unwrap();
+        for id in ["selected", "selected-sibling"] {
+            let dir = root.join(id);
+            fs::create_dir(&dir).unwrap();
+            let path = dir.join("large.bin");
+            fs::write(&path, b"indexed size fixture").unwrap();
+            db.insert_file(crate::db::InsertFileRequest {
+                id: id.into(),
+                path: path.to_string_lossy().into_owned(),
+                name: "large.bin".into(),
+                extension: "bin".into(),
+                size: LARGE_FILE_THRESHOLD as i64,
+                mtime: 1,
+                ctime: 0,
+                is_dir: false,
+                state_code: 0,
+            })
+            .unwrap();
+            db.conn().unwrap().execute(
+                "INSERT INTO scan_roots (id, normalized_path, display_name, source_kind, enabled, health_status, created_at, updated_at) VALUES (?1, ?2, ?1, 'file_library', 1, 'healthy', 1, 1)",
+                params![id, dir.to_string_lossy().as_ref()],
+            ).unwrap();
+        }
+        let mut request = StartAnalysisRunRequest {
+            scope: crate::db::AnalysisScopeRequest {
+                kind: "explicitEnabledScanRoots".into(),
+                root_ids: vec!["selected".into()],
+                paths: vec![root.to_string_lossy().into_owned()],
+            },
+            detector_ids: vec![],
+            request_key: None,
+        };
+        normalize_analysis_request(&mut request).unwrap();
+        let detectors = resolve_detector_ids(&request).unwrap();
+        assert_eq!(
+            detectors,
+            vec![(LARGE_FILE_DETECTOR.to_owned(), DETECTOR_VERSION)]
+        );
+        for id in [
+            CLEANUP_HEURISTICS_DETECTOR,
+            LARGE_DIRECTORY_DETECTOR,
+            DUPLICATE_RECLAIMABLE_DETECTOR,
+        ] {
+            request.detector_ids = vec![LARGE_FILE_DETECTOR.into(), id.into()];
+            assert!(resolve_detector_ids(&request).is_err());
+        }
+        request.detector_ids = vec![LARGE_FILE_DETECTOR.into()];
+        assert_eq!(resolve_detector_ids(&request).unwrap(), detectors);
+        let run = db.start_analysis_run(&request, &detectors).unwrap().run;
+        assert_eq!(run.scope["rootIds"], json!(["selected"]));
+        assert!(run.scope.get("paths").is_none());
+        let token = Arc::new(AtomicBool::new(false));
+        let findings = build_cleanup_findings(&db, &run, &token).unwrap();
+        assert_eq!(findings.len(), 1);
+        let (detector, finding) = &findings[0];
+        assert_eq!(detector, LARGE_FILE_DETECTOR);
+        assert_eq!(finding.primary_subject_kind, "managed_file");
+        assert_eq!(finding.primary_subject_id, "selected");
+        assert_eq!(finding.action_kind, "reveal");
+        assert!(!finding.executable);
+
+        let mut malformed = run.clone();
+        malformed.scope["rootIds"] = json!([]);
+        assert!(build_cleanup_findings(&db, &malformed, &token).is_err());
+        db.request_analysis_cancellation(&run.id).unwrap();
+        assert!(db
+            .retry_analysis_run(&run.id, &[(CLEANUP_HEURISTICS_DETECTOR.into(), 1)])
+            .is_err());
+        db.conn()
+            .unwrap()
+            .execute(
+                "UPDATE scan_roots SET enabled = 0 WHERE id = 'selected'",
+                [],
+            )
+            .unwrap();
+        assert!(db.retry_analysis_run(&run.id, &detectors).is_err());
+        for ids in [
+            vec![],
+            vec!["unknown".into()],
+            vec!["selected".into(), "selected-sibling".into()],
+        ] {
+            request.scope.root_ids = ids;
+            assert!(db.start_analysis_run(&request, &detectors).is_err());
+        }
+        drop(db);
+        fs::remove_dir_all(root).unwrap();
     }
 
     fn finding_fixture(

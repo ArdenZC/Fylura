@@ -698,6 +698,8 @@ impl WorkScheduler {
     pub fn notify_resource_policy_changed(&self) {
         if let Ok(mut state) = self.inner.state.lock() {
             self.dispatch_locked(&mut state);
+            // Recompute policy-only timeouts even when no lease fits yet.
+            self.inner.changed.notify_all();
         }
         self.signal_resource_change_waker();
     }
@@ -1109,6 +1111,7 @@ impl WorkScheduler {
     }
 
     fn dispatch_locked(&self, state: &mut SchedulerState) {
+        let queued_before = state.queue.len();
         self.remove_cancelled_locked(state);
         while let Some(index) = self.select_candidate_index(state) {
             let Some(queued) = state.queue.remove(index) else {
@@ -1120,7 +1123,11 @@ impl WorkScheduler {
             }
             self.grant_locked(state, queued);
         }
-        self.inner.changed.notify_all();
+        // A waiter rechecks admission on every wake. Broadcasting after an
+        // unchanged dispatch would keep two saturated waiters waking each other.
+        if state.queue.len() < queued_before {
+            self.inner.changed.notify_all();
+        }
     }
 
     fn select_candidate_index(&self, state: &SchedulerState) -> Option<usize> {
@@ -1834,6 +1841,53 @@ mod tests {
             );
             thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    #[test]
+    fn saturated_waiters_sleep_until_admission_changes() {
+        use std::sync::atomic::AtomicUsize;
+        struct CountingPolicy(AtomicUsize);
+        impl PlatformResourcePolicy for CountingPolicy {
+            fn decision(
+                &self,
+                class: WorkClass,
+                capacity: ResourceCapacities,
+            ) -> ResourcePolicyDecision {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                PermissiveResourcePolicy.decision(class, capacity)
+            }
+        }
+        let policy = Arc::new(CountingPolicy(AtomicUsize::new(0)));
+        let scheduler = Arc::new(WorkScheduler::new(
+            SchedulerConfig::default()
+                .with_capacities(ResourceCapacities::new(1, 1, 8, 1, 1, 1))
+                .with_max_queued(8)
+                .with_policy(policy.clone()),
+        ));
+        let holder = scheduler
+            .acquire(request("holder", WorkClass::Foreground))
+            .unwrap();
+        let workers: Vec<_> = (0..8)
+            .map(|i| {
+                let scheduler = scheduler.clone();
+                thread::spawn(move || {
+                    let _lease = scheduler
+                        .acquire(request(&format!("waiting-{i}"), WorkClass::Interactive))
+                        .unwrap();
+                })
+            })
+            .collect();
+        wait_for_queued(&scheduler, 8);
+        let first = policy.0.load(Ordering::Relaxed);
+        thread::sleep(Duration::from_millis(100));
+        let rechecks = policy.0.load(Ordering::Relaxed) - first;
+        drop(holder);
+        for worker in workers {
+            worker.join().unwrap();
+        }
+        // Allow a spurious wake per waiter and a full queue traversal per wake.
+        assert!(rechecks <= 8 * 8, "{rechecks} policy reads while saturated");
+        assert_eq!(scheduler.snapshot().total_grants, 9);
     }
 
     #[test]

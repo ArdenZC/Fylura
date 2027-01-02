@@ -167,115 +167,147 @@ pub(super) fn validate(conn: &Connection) -> Result<(), DbError> {
             }
         }
     }
-    // Fail closed on incomplete installs without repairing tables, recreating
-    // triggers, touching roots or writing counts at each desktop launch.
-    let mut objects = conn
-        .prepare("SELECT name FROM main.sqlite_schema WHERE type IN ('table','view','trigger')")?;
-    let names = objects
-        .query_map([], |r| r.get(0))?
-        .collect::<Result<std::collections::HashSet<String>, _>>()?;
-    for name in [
-        "active_duplicate_membership",
-        "ai_analysis_state",
-        "ai_job_items",
-        "ai_jobs",
-        "analysis_finding_decisions",
-        "analysis_finding_evidence",
-        "analysis_findings",
-        "analysis_run_detectors",
-        "analysis_runs",
-        "app_settings",
-        "automation_intents",
-        "automation_runs",
-        "automation_trigger_state",
-        "classification_feedback",
-        "classification_history",
-        "cleanup_trash_batches",
-        "cleanup_trash_items",
-        "content_artifact_fts",
-        "content_artifacts",
-        "content_catalog",
-        "content_run_items",
-        "content_runs",
-        "content_scope_policies",
-        "dedupe_authority_state",
-        "dedupe_run_errors",
-        "dedupe_runs",
-        "duplicate_group_members",
-        "duplicate_groups",
-        "file_fingerprints",
-        "file_user_tags",
-        "file_workspace_basket",
-        "file_workspace_sync_baselines",
-        "files",
-        "files_fts",
-        "global_entries",
-        "global_entries_fts",
-        "global_entry_source_facts",
-        "global_fts_bulk_delete_guard",
-        "global_volumes",
-        "library_generation_authority",
-        "library_legacy_attributions",
-        "library_query_state",
-        "library_root_epoch_state",
-        "library_saved_views",
-        "library_source_incarnations",
-        "library_source_observations",
-        "library_source_root_claims",
-        "managed_entries",
-        "managed_scopes",
-        "operation_batches",
-        "operation_logs",
-        "organization_plan_items",
-        "organization_plan_sources",
-        "organization_plans",
-        "rule_catalog_state",
-        "rule_proposals",
-        "rules",
-        "scan_roots",
-        "scan_run_errors",
-        "scan_runs",
-        "scan_seen",
-        "scan_session_roots",
-        "scan_sessions",
-        "user_tags",
-        "ai_jobs_canceled_terminal",
-        "cleanup_items_batch_guard_insert",
-        "cleanup_items_phase_guard_insert",
-        "cleanup_items_phase_guard_update",
-        "cleanup_items_status_guard_insert",
-        "cleanup_items_status_guard_update",
-        "content_artifacts_file_changed",
-        "content_catalog_artifact_delete",
-        "content_catalog_artifact_insert",
-        "content_catalog_artifact_update",
-        "files_ad",
-        "files_ai",
-        "files_au",
-        "global_entries_ad",
-        "global_entries_ai",
-        "global_entries_au",
-        "global_entries_count_ad",
-        "global_entries_count_ai",
-        "global_entries_count_au",
-        "global_entry_source_facts_ad",
-        "global_entry_source_facts_ai",
-        "global_entry_source_facts_au",
-        "global_entry_source_facts_volume_ai",
-        "global_entry_source_facts_volume_au",
-        "global_volumes_fts_bulk_delete_guard_ad",
-        "global_volumes_fts_bulk_delete_guard_bd",
-        "operation_logs_batch_guard_insert",
-        "operation_logs_phase_guard_insert",
-        "operation_logs_phase_guard_update",
-        "operation_logs_restore_phase_guard_insert",
-        "operation_logs_restore_phase_guard_update",
-        "operation_logs_status_guard_insert",
-        "operation_logs_status_guard_update",
+    validate_definitions(conn)
+}
+
+type Definitions = std::collections::BTreeMap<(String, String), String>;
+
+// Retain token boundaries. Removing all whitespace would, for example,
+// accept a column named "nameTEXT" in place of "name TEXT".
+fn ddl_signature(sql: &str) -> String {
+    let mut output = String::with_capacity(sql.len());
+    let mut literal = false;
+    let mut ends_word = false;
+    let mut separated = false;
+    for ch in sql.chars() {
+        if ch == '\'' {
+            literal = !literal;
+        }
+        if !literal && ch.is_ascii_whitespace() {
+            separated = true;
+            continue;
+        }
+        let word = ch.is_alphanumeric() || ch == '_';
+        if !literal && word && separated && ends_word {
+            output.push(' ');
+        }
+        output.push(if literal { ch } else { ch.to_ascii_lowercase() });
+        separated = false;
+        ends_word = word;
+    }
+    output
+}
+
+// Versions 45 and 51 appended these exact definitions via ALTER TABLE.
+// They occur inline on new installs. Older installations also retain the
+// pre-45 enabled default, gated by explicit scope authorization since 45.
+fn volume_signature(mut sql: String) -> String {
+    let scope = ddl_signature(",scope_authorization_state text not null default 'not_authorized' check(scope_authorization_state in('not_required','not_authorized','legacy_confirmation_required','authorized'))");
+    if sql.contains(
+        ",enabled integer not null default 1 check(enabled in(0,1)),provider text not null,",
+    ) && sql.contains(&scope)
+    {
+        sql = sql.replacen(
+            ",enabled integer not null default 1 ",
+            ",enabled integer not null default 0 ",
+            1,
+        );
+    }
+    for column in [
+        scope.as_str(),
+        ",fts_bulk_build integer not null default 0 check(fts_bulk_build in(0,1))",
+        ",fts_bulk_cursor integer not null default 0",
     ] {
-        if !names.contains(name) {
-            return Err(DbError::Validation(format!("schema_object_missing:{name}")));
+        if let Some(start) = sql.find(column) {
+            let end = start + column.len();
+            if matches!(sql.as_bytes().get(end), Some(b',' | b')')) {
+                sql.replace_range(start..end, "");
+                sql.push_str(column);
+            }
         }
     }
+    sql
+}
+
+fn definitions(conn: &Connection) -> Result<Definitions, DbError> {
+    let mut stmt = conn.prepare(
+        "SELECT type, name, sql FROM main.sqlite_schema
+         WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*'",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        let kind: String = r.get(0)?;
+        let name: String = r.get(1)?;
+        let mut sql: String = r.get(2)?;
+        // SQLite quotes these identifiers on the historical RENAME path.
+        if name.starts_with("automation_") || name.starts_with("idx_automation_") {
+            sql = sql
+                .replace("\"automation_runs\"", "automation_runs")
+                .replace("\"automation_intents\"", "automation_intents");
+        }
+        if name == "files" {
+            // This exact default predates the product rename. Preserve the
+            // original stored text without rewriting or loosening other literals.
+            sql = sql.replace(
+                "DEFAULT 'Indexed by Zen Canvas Tauri backend.'",
+                "DEFAULT 'Indexed by Fylura Tauri backend.'",
+            );
+        }
+        let mut signature = ddl_signature(&sql);
+        if name == "global_volumes" {
+            signature = volume_signature(signature);
+        }
+        Ok(((kind, name), signature))
+    })?;
+    Ok(rows.collect::<Result<Definitions, _>>()?)
+}
+
+// Derive the required objects from the actual installation DDL once per
+// process. Comparing only object names missed replacement triggers, missing
+// constraints, changed defaults and same-name indexes on other columns.
+fn validate_definitions(conn: &Connection) -> Result<(), DbError> {
+    static CONTRACT: OnceLock<Definitions> = OnceLock::new();
+    if CONTRACT.get().is_none() {
+        let reference = Connection::open_in_memory()?;
+        install(&reference)?;
+        let _ = CONTRACT.set(definitions(&reference)?);
+    }
+    let actual = definitions(conn)?;
+    let mut conflicts = Vec::new();
+    for (key, expected) in CONTRACT.get().expect("installed definition contract") {
+        match actual.get(key) {
+            None => {
+                return Err(DbError::Validation(format!(
+                    "schema_object_missing:{}",
+                    key.1
+                )))
+            }
+            Some(sql) if sql != expected => conflicts.push(key.1.as_str()),
+            _ => {}
+        }
+    }
+    if !conflicts.is_empty() {
+        return Err(DbError::Validation(format!(
+            "schema_definition_conflict:{}",
+            conflicts.join(",")
+        )));
+    }
     Ok(())
+}
+
+#[test]
+fn schema_signatures_preserve_token_boundaries_defaults_and_literal_case() {
+    assert_ne!(ddl_signature("a TEXT"), ddl_signature("aTEXT"));
+    assert_eq!(ddl_signature("a\r\n Text"), ddl_signature("a TEXT"));
+    assert_ne!(
+        ddl_signature("a TEXT DEFAULT 'A'"),
+        ddl_signature("a TEXT DEFAULT 'a'")
+    );
+    assert_ne!(
+        volume_signature(ddl_signature(
+            "CREATE TABLE x(a, enabled INTEGER NOT NULL DEFAULT 1)"
+        )),
+        volume_signature(ddl_signature(
+            "CREATE TABLE x(a, enabled INTEGER NOT NULL DEFAULT 0)"
+        ))
+    );
 }

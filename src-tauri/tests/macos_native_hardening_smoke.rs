@@ -79,13 +79,51 @@ fn execute_native_transfer_copy(
     .expect("journaled transfer copy")
 }
 
-fn native_process_resources() -> (u64, usize) {
+fn native_process_resources(root: &std::path::Path, phase: &str) -> (u64, usize) {
+    use std::os::unix::fs::MetadataExt;
+
     let mut usage = unsafe { std::mem::zeroed::<libc::rusage>() };
     assert_eq!(unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) }, 0);
     let peak_rss_bytes = usage.ru_maxrss.max(0) as u64;
+    // The process also owns the journal connection pool. Match only this
+    // fixture's database and sidecars in memory. Log aggregate classes only.
+    let sqlite = ["qa.sqlite3", "qa.sqlite3-wal", "qa.sqlite3-shm"].map(|name| {
+        fs::symlink_metadata(root.join(name))
+            .ok()
+            .map(|m| (m.dev(), m.ino()))
+    });
+    let classify = |entry: &std::io::Result<fs::DirEntry>| {
+        let fd = entry
+            .as_ref()
+            .ok()?
+            .file_name()
+            .to_str()?
+            .parse::<i32>()
+            .ok()?;
+        let mut stat = unsafe { std::mem::zeroed::<libc::stat>() };
+        // fstat does not take ownership. A concurrent close is allowed to fail.
+        if unsafe { libc::fstat(fd, &mut stat) } != 0 {
+            return None;
+        }
+        Some(match stat.st_mode & libc::S_IFMT {
+            libc::S_IFREG if sqlite.contains(&Some((stat.st_dev as u64, stat.st_ino))) => "sqlite",
+            libc::S_IFREG => "regular",
+            libc::S_IFDIR => "directory",
+            libc::S_IFIFO => "pipe",
+            libc::S_IFSOCK => "socket",
+            _ => "other",
+        })
+    };
+    let mut classes = std::collections::BTreeMap::new();
     let open_fds = fs::read_dir("/dev/fd")
         .expect("read process descriptor directory")
+        .inspect(|entry| {
+            *classes
+                .entry(classify(entry).unwrap_or("unknown"))
+                .or_insert(0usize) += 1;
+        })
         .count();
+    println!("macOS native descriptor census phase={phase} total={open_fds} classes={classes:?}");
     (peak_rss_bytes, open_fds)
 }
 
@@ -614,7 +652,7 @@ fn macos_native_full_copy_profile_reports_sparse_clone_and_large_directory_perfo
             },
         )
     };
-    let resources_before_copy = native_process_resources();
+    let resources_before_copy = native_process_resources(&root, "before");
     fylura_tauri::platform::macos::copy::set_directory_tree_clone_enabled_for_qa(false);
     let streaming_resources = NativeProcessMonitor::start();
     let streaming_start = Instant::now();
@@ -637,6 +675,7 @@ fn macos_native_full_copy_profile_reports_sparse_clone_and_large_directory_perfo
     let (streaming_read_calls, streaming_read_bytes) =
         fylura_tauri::platform::macos::copy::copy_io_metrics();
     let streaming_phase_timings = fylura_tauri::file_ops::native_qa_copy_phase_timings();
+    native_process_resources(&root, "streamed");
 
     fylura_tauri::platform::macos::copy::set_directory_tree_clone_enabled_for_qa(true);
     let clone_resources = NativeProcessMonitor::start();
@@ -660,6 +699,7 @@ fn macos_native_full_copy_profile_reports_sparse_clone_and_large_directory_perfo
     let (clone_successes, clone_fallbacks) =
         fylura_tauri::platform::macos::copy::directory_tree_clone_metrics();
     let clone_phase_timings = fylura_tauri::file_ops::native_qa_copy_phase_timings();
+    native_process_resources(&root, "clone_policy");
     assert!(streaming_read_bytes >= 256 * 1024 * 1024);
     let cross_volume = fs::metadata(&directory_source).unwrap().dev()
         != fs::metadata(&clone_target).unwrap().dev();
@@ -715,7 +755,7 @@ fn macos_native_full_copy_profile_reports_sparse_clone_and_large_directory_perfo
         );
     }
     let directory_validation_elapsed = validation_start.elapsed();
-    let resources_after_copy = native_process_resources();
+    let resources_after_copy = native_process_resources(&root, "verified");
     assert!(
         resources_after_copy.1 <= resources_before_copy.1 + 2,
         "directory copy leaked descriptors: before={} after={}",

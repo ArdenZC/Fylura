@@ -975,6 +975,8 @@
         crate::db::drop_source_writer_schema_for_test(&conn);
         conn.execute_batch(
             r#"
+            -- Schema 29 added this after the schema 28 watcher columns.
+            ALTER TABLE scan_roots DROP COLUMN watcher_rule_recovery_required;
             ALTER TABLE scan_roots DROP COLUMN watcher_last_error_message;
             ALTER TABLE scan_roots DROP COLUMN watcher_last_error_code;
             ALTER TABLE scan_roots DROP COLUMN watcher_last_applied_at;
@@ -985,7 +987,7 @@
             DROP TABLE IF EXISTS automation_trigger_state; DROP TABLE IF EXISTS automation_runs; DROP TABLE IF EXISTS automation_intents; ALTER TABLE files DROP COLUMN filesystem_observation_key; ALTER TABLE scan_roots DROP COLUMN library_change_revision; PRAGMA user_version = 27;
             "#,
         )
-        .expect("create real schema 27 fixture");
+        .expect("construct pre-watcher schema 27 fixture");
         drop(conn);
 
         let migrated = Database::open(&path).expect("migrate schema 27 fixture");

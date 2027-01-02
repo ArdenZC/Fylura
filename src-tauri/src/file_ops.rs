@@ -4209,3 +4209,197 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(test, any(windows, target_os = "macos")))]
+mod recovery_action_tests {
+    use super::manual_rename_tests::Fixture;
+    use super::*;
+
+    fn operation(source: &Path, target: &Path, kind: &str) -> OperationPreviewRequest {
+        OperationPreviewRequest {
+            id: new_job_id("recovery-action"),
+            file_id: RECOVERY_ACTION_FILE_ID.into(),
+            operation_type: kind.into(),
+            source_path: normalize_path(source),
+            target_path: normalize_path(target),
+            old_name: source.file_name().unwrap().to_str().unwrap().into(),
+            new_name: target.file_name().unwrap().to_str().unwrap().into(),
+            is_executable: Some(true),
+        }
+    }
+
+    fn pending_pair(f: &Fixture) -> OperationLogDto {
+        let target = f.root.join("published.txt");
+        let request = ExecuteMovesRequest {
+            operations: vec![operation(&f.source, &target, "move")],
+        };
+        persist_pending_operation_journal(&f.db, &request, "portable", "1").unwrap();
+        let mut log = f.db.get_pending_operation_logs().unwrap().remove(0);
+        fs::copy(&f.source, &target).unwrap();
+        // Portable moves can have physical receipts without a content hash.
+        apply_source_fingerprint(&mut log, &file_namespace_fingerprint(&f.source).unwrap());
+        apply_target_fingerprint(&mut log, &file_namespace_fingerprint(&target).unwrap());
+        assert_ne!(log.source_platform_file_id, log.target_platform_file_id);
+        log.claim_full_hash = None;
+        log.status = "manual_review".into();
+        log.operation_phase = "source_cleanup_pending".into();
+        f.db.save_operation_logs(&log.batch_id, std::slice::from_ref(&log))
+            .unwrap();
+        log
+    }
+
+    fn keep_both(f: &Fixture, log: &OperationLogDto) -> Result<RecoveryActionResult, String> {
+        run_recovery_action(
+            &f.db,
+            RecoveryActionRequest {
+                log_id: log.id.clone(),
+                action: "keep_both".into(),
+                target_path: None,
+            },
+            Arc::new(AtomicBool::new(false)),
+            &NoopOperationProgressEmitter,
+            None,
+        )
+    }
+
+    fn substitute(saved: &Path, path: &Path) {
+        // Retain the old object so an allocator cannot recycle its file ID.
+        fs::rename(path, saved).unwrap();
+        fs::copy(saved, path).unwrap();
+        let modified = fs::metadata(saved).unwrap().modified().unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+        let old = file_identity_fingerprint(saved).unwrap();
+        let new = file_identity_fingerprint(path).unwrap();
+        assert_eq!(old.full_hash, new.full_hash);
+        assert_eq!(old.modified_ns, new.modified_ns);
+        assert_ne!(old.platform_file_id, new.platform_file_id);
+    }
+
+    #[test]
+    fn recovery_restore_and_cleanup_claims_reject_same_name_substitution() {
+        for cleanup in [false, true] {
+            let f = Fixture::unindexed();
+            let mut log = pending_pair(&f);
+            let claim = f.root.join("claim.txt");
+            let verified = if cleanup {
+                fs::rename(&f.source, &claim).unwrap();
+                log.source_claim_path = Some(normalize_path(&claim));
+                verified_cleanup_source(&log, &claim).unwrap()
+            } else {
+                fs::rename(&log.path_after, &claim).unwrap();
+                log.operation_phase = "completed".into();
+                log.source_claim_path = None;
+                log.restore_status = "manual_review".into();
+                log.restore_phase = "manual_review".into();
+                log.restore_claim_path = Some(normalize_path(&claim));
+                log.restore_claim_platform_file_id = log.target_platform_file_id.clone();
+                log.restore_claim_platform_volume_id = log.target_platform_volume_id.clone();
+                recovery::verified_restore_claim_identity(&log, &claim)
+                    .unwrap()
+                    .unwrap()
+            };
+            f.db.save_operation_logs(&log.batch_id, std::slice::from_ref(&log))
+                .unwrap();
+            let saved = f.root.join("saved.txt");
+            substitute(&saved, &claim);
+            assert_eq!(
+                keep_both(&f, &log).unwrap_err(),
+                "recovery_claim_identity_mismatch"
+            );
+            assert_eq!(f.db.get_operation_logs(None).unwrap().len(), 1);
+
+            // Also simulate replacement after verification but before PREPARED.
+            // A fresh observation of the new object cannot authorize it.
+            let dest = f.root.join("recovered.txt");
+            let kind = if cleanup { "move" } else { "copy" };
+            let result = execute_moves_with_precondition(
+                &f.db,
+                ExecuteMovesRequest {
+                    operations: vec![operation(&claim, &dest, kind)],
+                },
+                Arc::new(AtomicBool::new(false)),
+                &NoopOperationProgressEmitter,
+                None,
+                None,
+                Some(OperationPrecondition::ExpectedIdentity(verified)),
+            )
+            .unwrap();
+            assert_ne!(result.logs[0].status, "success", "{result:?}");
+            assert!(!dest.exists());
+            assert_eq!(fs::read(&claim).unwrap(), b"owned fixture");
+            assert_eq!(fs::read(&saved).unwrap(), b"owned fixture");
+            f.finish();
+        }
+    }
+
+    #[test]
+    fn recovery_retirement_rejects_missing_replaced_and_changed_publication() {
+        let f = Fixture::unindexed();
+        let log = pending_pair(&f);
+        let cancel = AtomicBool::new(false);
+        let bound = verified_cleanup_source(&log, &f.source).unwrap();
+        let source = verified_retirement_source(&f.source, &bound, &cancel).unwrap();
+        let check = || verify_retirement_target(&log, &source, &cancel);
+        check().unwrap();
+        let target = Path::new(&log.path_after);
+        let saved = f.root.join("saved.txt");
+        substitute(&saved, target);
+        assert_eq!(check().unwrap_err(), "recovery_target_identity_mismatch");
+        fs::rename(target, f.root.join("replacement.txt")).unwrap();
+        assert_eq!(check().unwrap_err(), "recovery_target_identity_mismatch");
+        fs::rename(&saved, target).unwrap();
+        check().unwrap();
+        fs::write(target, b"other fixture").unwrap();
+        // Same file, same length, no journaled hash. Only full comparison detects this.
+        assert_eq!(journal_target_identity_matches(&log, target), Ok(true));
+        assert_eq!(check().unwrap_err(), "recovery_target_identity_mismatch");
+        assert_eq!(fs::read(&f.source).unwrap(), b"owned fixture");
+        assert_eq!(fs::read(target).unwrap(), b"other fixture");
+        assert_eq!(f.db.get_operation_logs(None).unwrap().len(), 1);
+        f.finish();
+    }
+
+    #[test]
+    fn recovery_keep_both_without_claim_only_finalizes_the_existing_pair_once() {
+        let f = Fixture::unindexed();
+        let log = pending_pair(&f);
+        assert_eq!(log.path_before, log.source_path);
+        assert!(!cleanup_claim_present(&log).unwrap());
+        let source = verified_cleanup_source(&log, &f.source).unwrap();
+        let target = Path::new(&log.path_after);
+        let published = file_identity_fingerprint(target).unwrap();
+        let result = keep_both(&f, &log).unwrap();
+        assert_eq!(result.action_log.id, log.id);
+        assert_eq!(result.original_log.id, log.id);
+        assert_eq!(result.target_path.as_ref(), Some(&log.path_after));
+        let stale = keep_existing_pair(&f.db, log.clone(), &source, &AtomicBool::new(false));
+        assert!(stale
+            .unwrap_err()
+            .contains("journal changed before finalization"));
+        let logs = f.db.get_operation_logs(None).unwrap();
+        assert_eq!(logs.len(), 1);
+        let row = &logs[0];
+        assert_eq!(row.id, log.id);
+        assert_eq!(row.status, "manual_review");
+        assert_eq!(row.operation_phase, "manual_review");
+        assert!(row.source_claim_path.is_none() && row.restore_claim_path.is_none());
+        assert!(!row.can_restore && !row.can_undo);
+        assert_eq!(
+            row.restore_error,
+            Some(format!(
+                "recovery_action_keep_both_completed:{}",
+                log.path_after
+            ))
+        );
+        assert_eq!(verified_cleanup_source(&log, &f.source).unwrap(), source);
+        assert_eq!(file_identity_fingerprint(target).unwrap(), published);
+        assert_eq!(fs::read(&f.source).unwrap(), b"owned fixture");
+        assert!(!cleanup_claim_present(&log).unwrap());
+        f.finish();
+    }
+}

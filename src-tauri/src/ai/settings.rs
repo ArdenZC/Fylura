@@ -24,6 +24,7 @@ mod credential_change;
 use credential_change::{Change, Slots};
 
 pub const AI_SETTINGS_KEY: &str = "ai_settings_v1";
+const MAX_CUSTOM_PROFILES: usize = 20;
 #[cfg(all(not(test), any(target_os = "windows", target_os = "macos")))]
 const AI_CREDENTIAL_SERVICE: &str = "com.startlan.fylura";
 #[cfg(any(test, target_os = "windows", target_os = "macos"))]
@@ -252,6 +253,9 @@ pub fn save_ai_settings_with_store(
     settings: &AISettings,
     credentials: &impl CredentialStore,
 ) -> Result<AISettings, DbError> {
+    // Legacy reads tolerate malformed profiles. A write must reject them
+    // before normalization can turn a profile action into a main-slot action.
+    validate_profile_references(settings).map_err(DbError::Validation)?;
     let guard = credential_transaction()?;
     let mut original = stored_ai_settings_json(db)?;
     let (mut previous_settings, blocked) = match original.as_deref() {
@@ -648,6 +652,23 @@ pub(crate) fn ai_settings_revision_on(conn: &rusqlite::Connection) -> Result<Str
     Ok(app_setting_value_fingerprint(
         stored_ai_settings_json_on(conn)?.as_deref(),
     ))
+}
+
+// Read both values from the same row. A preview must neither open the
+// credential store nor pair a newer endpoint with an older revision.
+pub(crate) fn provider_preview_binding_on(
+    conn: &rusqlite::Connection,
+) -> Result<(Option<&'static str>, String), DbError> {
+    let stored = stored_ai_settings_json_on(conn)?;
+    let revision = app_setting_value_fingerprint(stored.as_deref());
+    let Some(value) = stored else {
+        return Ok((None, revision));
+    };
+    let (settings, blocked) = credential_change::decode(&value)?;
+    let settings = normalize_ai_settings(settings);
+    let available =
+        settings.enabled && !blocked.contains(&active_profile_id(&settings).map(str::to_owned));
+    Ok((available.then(|| settings.destination()), revision))
 }
 
 fn stored_ai_settings_json_on(conn: &rusqlite::Connection) -> Result<Option<String>, DbError> {
@@ -1347,7 +1368,7 @@ pub fn normalize_ai_settings(mut settings: AISettings) -> AISettings {
                 .map(ToString::to_string);
             Some(profile)
         })
-        .take(20)
+        .take(MAX_CUSTOM_PROFILES)
         .collect();
     if !settings
         .active_custom_profile_id
@@ -1363,6 +1384,26 @@ pub fn normalize_ai_settings(mut settings: AISettings) -> AISettings {
         settings.active_custom_profile_id = None;
     }
     settings
+}
+
+fn validate_profile_references(settings: &AISettings) -> Result<(), String> {
+    if settings.custom_profiles.len() > MAX_CUSTOM_PROFILES {
+        return Err(format!(
+            "AI custom provider profiles cannot exceed {MAX_CUSTOM_PROFILES} entries."
+        ));
+    }
+    let mut ids = std::collections::HashSet::new();
+    for profile in &settings.custom_profiles {
+        if !is_valid_profile_id(&profile.id) || !ids.insert(profile.id.as_str()) {
+            return Err("AI custom provider profile IDs must be unique ASCII names.".to_string());
+        }
+    }
+    if let Some(active) = settings.active_custom_profile_id.as_deref() {
+        if settings.preset != AIProviderPresetId::CustomOpenAICompatible || !ids.contains(active) {
+            return Err("Active custom provider profile is not available.".to_string());
+        }
+    }
+    Ok(())
 }
 
 pub fn validate_ai_settings(settings: &AISettings, release_mode: bool) -> Result<(), String> {
@@ -1387,14 +1428,8 @@ pub fn validate_ai_settings(settings: &AISettings, release_mode: bool) -> Result
         return Err("AI temperature must be between 0 and 2.".to_string());
     }
     validate_text_limit("model", &settings.model, 200)?;
-    if settings.custom_profiles.len() > 20 {
-        return Err("AI custom provider profiles cannot exceed 20 entries.".to_string());
-    }
-    let mut profile_ids = std::collections::HashSet::new();
+    validate_profile_references(settings)?;
     for profile in &settings.custom_profiles {
-        if !is_valid_profile_id(&profile.id) || !profile_ids.insert(&profile.id) {
-            return Err("AI custom provider profile IDs must be unique ASCII names.".to_string());
-        }
         validate_text_limit("custom provider profile name", &profile.name, 120)?;
         validate_text_limit("custom provider profile base URL", &profile.base_url, 2_048)?;
         validate_text_limit("custom provider profile chat path", &profile.chat_path, 512)?;
@@ -1421,16 +1456,6 @@ pub fn validate_ai_settings(settings: &AISettings, release_mode: bool) -> Result
             release_mode,
         )?;
         validate_extra_body_json(profile.extra_body_json.as_deref())?;
-    }
-    if let Some(active_profile_id) = settings.active_custom_profile_id.as_deref() {
-        if settings.preset != AIProviderPresetId::CustomOpenAICompatible
-            || !settings
-                .custom_profiles
-                .iter()
-                .any(|profile| profile.id == active_profile_id)
-        {
-            return Err("Active custom provider profile is not available.".to_string());
-        }
     }
     validate_text_limit("base URL", &settings.base_url, 2_048)?;
     validate_text_limit("chat path", &settings.chat_path, 512)?;
@@ -2739,6 +2764,69 @@ mod validation_tests {
             api_key_action,
             ..AISettings::default()
         }
+    }
+
+    #[test]
+    fn a_twenty_first_profile_cannot_redirect_replacement_to_the_main_slot() {
+        let path = concurrency_test_db_path("profile-limit");
+        let db = Database::open(&path).unwrap();
+        let keys = InMemoryCredentialStore::default();
+        keys.set("main-fixture").unwrap();
+        let mut settings = profile_settings("profile-20", ApiKeyAction::Replace);
+        settings.custom_profiles = (1..=20)
+            .map(|n| custom_profile(&format!("profile-{n}")))
+            .collect();
+        let saved = save_ai_settings_with_store(&db, &settings, &keys).unwrap();
+        assert_eq!(saved.custom_profiles.len(), 20);
+        assert_eq!(active_profile_id(&saved), Some("profile-20"));
+        assert_eq!(keys.get().unwrap().as_deref(), Some("main-fixture"));
+        let original = stored_ai_settings_json(&db).unwrap();
+
+        settings.custom_profiles.push(custom_profile("profile-21"));
+        settings.active_custom_profile_id = Some("profile-21".into());
+        settings.api_key = "overflow-fixture".into();
+        let result = save_ai_settings_with_store(&db, &settings, &keys);
+        assert_eq!(keys.get().unwrap().as_deref(), Some("main-fixture"));
+        assert_eq!(
+            keys.get_profile("profile-20").unwrap().as_deref(),
+            Some("profile-secret")
+        );
+        assert!(keys.get_profile("profile-21").unwrap().is_none());
+        assert_eq!(stored_ai_settings_json(&db).unwrap(), original);
+        assert!(
+            matches!(result, Err(DbError::Validation(reason)) if reason.contains("cannot exceed 20"))
+        );
+        drop(db);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn malformed_profile_selection_cannot_clear_a_different_credential() {
+        let path = concurrency_test_db_path("profile-reference");
+        let db = Database::open(&path).unwrap();
+        let keys = InMemoryCredentialStore::default();
+        keys.set("main-fixture").unwrap();
+        let initial = profile_settings("alpha", ApiKeyAction::Replace);
+        save_ai_settings_with_store(&db, &initial, &keys).unwrap();
+        let original = stored_ai_settings_json(&db).unwrap();
+        for (active, ids) in [
+            ("absent", vec!["alpha"]),
+            ("alpha", vec!["alpha", "alpha"]),
+            (" alpha ", vec![" alpha "]),
+        ] {
+            let mut draft = profile_settings(active, ApiKeyAction::Clear);
+            draft.custom_profiles = ids.into_iter().map(custom_profile).collect();
+            let result = save_ai_settings_with_store(&db, &draft, &keys);
+            assert_eq!(keys.get().unwrap().as_deref(), Some("main-fixture"));
+            assert_eq!(
+                keys.get_profile("alpha").unwrap().as_deref(),
+                Some("profile-secret")
+            );
+            assert_eq!(stored_ai_settings_json(&db).unwrap(), original);
+            assert!(matches!(result, Err(DbError::Validation(_))));
+        }
+        drop(db);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

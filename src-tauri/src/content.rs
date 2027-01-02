@@ -414,6 +414,7 @@ pub struct ContentPreviewDto {
     pub blocked_reasons: Vec<String>,
     pub local_allowed: bool,
     pub cloud_allowed: bool,
+    pub provider_destination: Option<&'static str>,
     pub raw_retention_disclosure: String,
     pub sample: Vec<ContentSampleDto>,
     pub library_revision: i64,
@@ -4544,7 +4545,7 @@ fn hex_encode(value: &[u8]) -> String {
 }
 
 fn hex_decode(value: &str) -> Result<Vec<u8>, DbError> {
-    if !value.len().is_multiple_of(2) {
+    if !value.len().is_multiple_of(2) || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(DbError::Validation("content_cursor_invalid".into()));
     }
     (0..value.len())
@@ -6965,6 +6966,89 @@ mod tests {
     }
 
     #[test]
+    fn provider_preview_cannot_be_confirmed_for_a_different_destination() {
+        let (db, db_path, root, _, _, item_id, file_id) =
+            provider_settings_fixture("preview-destination");
+        let root_id: String = db
+            .conn()
+            .unwrap()
+            .query_row(
+                "SELECT root_id FROM content_run_items WHERE id=?1",
+                [&item_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let request = ContentPreviewRequest {
+            version: CONTENT_VERSION,
+            request_id: "destination-preview".into(),
+            scope: FileLibraryScopeV2::Roots {
+                scan_root_ids: vec![root_id.clone()],
+            },
+            selection_file_ids: vec![file_id],
+            mode: "understand".into(),
+            expected_library_revision: current_library_revision(&db.conn().unwrap()).unwrap(),
+            expected_policy_revisions: vec![ContentPolicyRevisionRequest {
+                root_id,
+                root_revision: 1,
+                policy_revision: 1,
+            }],
+            provider_mode: "existing_interactive_provider".into(),
+        };
+        let local = ContentPreviewRequest {
+            mode: "local".into(),
+            provider_mode: "none".into(),
+            ..request.clone()
+        };
+        let before = db.preview_content(request.clone()).unwrap();
+        assert_eq!(before.supported_count, 1);
+        let extraction = db.preview_content(local.clone()).unwrap();
+        let mut settings = crate::ai::settings::stored_ai_settings(&db)
+            .unwrap()
+            .unwrap();
+        settings.base_url = "https://provider.example.invalid".into();
+        overwrite_ai_settings_for_test(&db, &settings);
+        let after = db.preview_content(request.clone()).unwrap();
+        assert_eq!(before.provider_destination, Some("local"));
+        assert_eq!(after.provider_destination, Some("cloud"));
+        assert_eq!(extraction.provider_destination, None);
+        settings.model = "different-model".into();
+        overwrite_ai_settings_for_test(&db, &settings);
+        let changed_model = db.preview_content(request.clone()).unwrap();
+        assert_eq!(changed_model.provider_destination, Some("cloud"));
+        assert_ne!(after.preview_fingerprint, changed_model.preview_fingerprint);
+        assert_eq!(
+            extraction.preview_fingerprint,
+            db.preview_content(local).unwrap().preview_fingerprint
+        );
+        assert_ne!(before.preview_fingerprint, after.preview_fingerprint);
+        let error = db
+            .start_content_run(StartContentRunRequest {
+                version: request.version,
+                request_id: request.request_id,
+                scope: request.scope,
+                selection_file_ids: request.selection_file_ids,
+                mode: request.mode,
+                expected_library_revision: request.expected_library_revision,
+                expected_policy_revisions: request.expected_policy_revisions,
+                provider_mode: request.provider_mode,
+                preview_fingerprint: before.preview_fingerprint,
+                confirmed: true,
+            })
+            .unwrap_err();
+        assert!(matches!(error, DbError::Validation(reason)
+            if reason == "content_preview_confirmation_or_revision_required"));
+        assert_eq!(
+            db.conn()
+                .unwrap()
+                .query_row("SELECT count(*) FROM content_runs", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        cleanup_provider_settings_fixture(db, db_path, root);
+    }
+
+    #[test]
     fn provider_settings_change_after_dispatch_cannot_publish_old_advice() {
         let (db, db_path, root, run_id, artifact_id, item_id, file_id) =
             provider_settings_fixture("changed-after-dispatch");
@@ -7762,6 +7846,21 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn content_cursor_rejects_non_hex_text_and_round_trips_unicode_ids() {
+        let cursor = encode_content_cursor(2, "query", "scope", 17, "資料");
+        let decoded = decode_content_cursor(&cursor, "query", "scope", 2).unwrap();
+        assert_eq!(decoded.id, "資料");
+        assert_eq!(decoded.updated_at, 17);
+        let (prefix, _) = cursor.rsplit_once(':').unwrap();
+        for malformed in ["資料", "0", "+a", "0g"] {
+            assert!(matches!(
+                decode_content_cursor(&format!("{prefix}:{malformed}"), "query", "scope", 2),
+                Err(DbError::Validation(reason)) if reason == "content_cursor_invalid"
+            ));
+        }
     }
 
     #[test]

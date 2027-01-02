@@ -173,24 +173,29 @@ pub(super) fn safe_trash_identity_matches(item: &CleanupTrashItem, path: &Path) 
     ) else {
         return false;
     };
-    if actual.size != item.size
-        || item
+    restore_fingerprint_matches(item, &actual)
+}
+
+pub(super) fn restore_fingerprint_matches(
+    item: &CleanupTrashItem,
+    actual: &crate::file_ops::FileIdentityFingerprint,
+) -> bool {
+    // Keep the macOS namespace version check identical in preview and execution.
+    actual.size == item.size
+        && restore_version_matches(item, actual)
+        && item
+            .trash_quick_hash
+            .as_deref()
+            .is_none_or(|expected| actual.quick_hash.as_deref() == Some(expected))
+        && item
             .trash_full_hash
             .as_deref()
-            .is_some_and(|expected| actual.full_hash.as_deref() != Some(expected))
-    {
-        return false;
-    }
-    if let Some(expected_quick_hash) = item.trash_quick_hash.as_deref() {
-        if actual.quick_hash.as_deref() != Some(expected_quick_hash) {
-            return false;
-        }
-    }
-    cleanup_physical_identity_matches(
-        item.trash_platform_volume_id.as_deref(),
-        item.trash_platform_file_id.as_deref(),
-        &actual,
-    )
+            .is_none_or(|expected| actual.full_hash.as_deref() == Some(expected))
+        && cleanup_physical_identity_matches(
+            item.trash_platform_volume_id.as_deref(),
+            item.trash_platform_file_id.as_deref(),
+            actual,
+        )
 }
 
 pub(super) fn safe_trash_restore_source_identity_check(
@@ -231,22 +236,7 @@ pub(super) fn safe_trash_restore_source_identity_check(
             format!("Safe Trash item identity could not be read: {error}"),
         )
     })?;
-    let matches = actual.size == item.size
-        && restore_version_matches(item, &actual)
-        && item
-            .trash_quick_hash
-            .as_deref()
-            .is_none_or(|expected| actual.quick_hash.as_deref() == Some(expected))
-        && item
-            .trash_full_hash
-            .as_deref()
-            .is_none_or(|expected| actual.full_hash.as_deref() == Some(expected))
-        && cleanup_physical_identity_matches(
-            item.trash_platform_volume_id.as_deref(),
-            item.trash_platform_file_id.as_deref(),
-            &actual,
-        );
-    if !matches {
+    if !restore_fingerprint_matches(item, &actual) {
         return Err(crate::recovery::RecoveryFailure::new(
             crate::recovery::RecoveryErrorCode::ClaimIdentityMismatch,
             "Safe Trash item identity changed; automatic restore is blocked for manual review",

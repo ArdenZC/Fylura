@@ -167,7 +167,7 @@ pub(crate) fn build_content_snapshot(
         }))?
         .as_bytes(),
     );
-    let preview_payload = serde_json::json!({
+    let mut preview_payload = serde_json::json!({
         "version": CONTENT_VERSION,
         "scope": &scope_health,
         "libraryRevision": library_revision,
@@ -184,6 +184,17 @@ pub(crate) fn build_content_snapshot(
         "perFileCharBudget": per_file_char_budget,
         "selection": &request.selection_file_ids,
     });
+    // The provider mode names a role, not a destination. Bind the reviewed
+    // endpoint and model before confirmation, including same-mode changes.
+    let provider_destination =
+        if matches!(request.mode.as_str(), "understand" | "local_and_understand") {
+            let (destination, revision) = crate::ai::settings::provider_preview_binding_on(conn)?;
+            preview_payload["providerSettingsRevision"] = serde_json::json!(revision);
+            preview_payload["providerDestination"] = serde_json::json!(destination);
+            destination
+        } else {
+            None
+        };
     let preview_fingerprint = hash_bytes(serde_json::to_string(&preview_payload)?.as_bytes());
     Ok(ContentSnapshot {
         candidates,
@@ -211,6 +222,7 @@ pub(crate) fn build_content_snapshot(
             blocked_reasons: sorted_strings(blocked_reasons),
             local_allowed,
             cloud_allowed,
+            provider_destination,
             raw_retention_disclosure: "Raw text is not retained by default; bounded retention requires an explicit per-root policy.".into(),
             sample,
             library_revision,

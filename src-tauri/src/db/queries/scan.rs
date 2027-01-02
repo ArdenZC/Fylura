@@ -4796,6 +4796,10 @@ fn insert_scan_errors_tx(
 }
 
 fn root_patterns(root: &str) -> (String, String, String, String) {
+    if crate::path_identity::has_posix_root(root) {
+        let pattern = super::descendant_glob(root, '/');
+        return (root.to_owned(), pattern.clone(), root.to_owned(), pattern);
+    }
     let slash = root.replace('\\', "/");
     let backslash = slash.replace('/', "\\");
     let first = super::descendant_glob(&slash, '/');
@@ -4804,8 +4808,9 @@ fn root_patterns(root: &str) -> (String, String, String, String) {
 }
 
 fn ignored_subtree_like_patterns(root: &str) -> Vec<String> {
-    let slash_root = escape_like_pattern_local(&root.replace('\\', "/"));
-    let backslash_root = escape_like_pattern_local(&root.replace('\\', "/").replace('/', "\\"));
+    let slash = crate::path_identity::normalize_separators(root);
+    let slash_root = escape_like_pattern_local(&slash);
+    let backslash_root = escape_like_pattern_local(&slash.replace('/', "\\"));
     let mut patterns = Vec::new();
 
     // Keep legacy exclusions as an additional lossless historical guard.
@@ -5324,6 +5329,26 @@ fn bump_root_change_revision(conn: &Connection, root_id: &str) -> Result<(), DbE
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn posix_reconciliation_cannot_mark_a_similarly_spelled_tree_stale() {
+        let root = r"/Users/me/a\b";
+        let literal = r"/Users/me/a\b/doc";
+        let nested = "/Users/me/a/b/doc";
+        let (a, first, b, second) = super::root_patterns(root);
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        for (path, expected) in [(literal, true), (nested, false)] {
+            assert_eq!(super::watcher_path_within_root(root, path), expected);
+            let matches: bool = db
+                .query_row(
+                    "SELECT ?1 = ?2 OR ?1 GLOB ?3 OR ?1 = ?4 OR ?1 GLOB ?5",
+                    rusqlite::params![path, a, first, b, second],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(matches, expected);
+        }
+    }
+
     use super::*;
     use std::{
         fs,

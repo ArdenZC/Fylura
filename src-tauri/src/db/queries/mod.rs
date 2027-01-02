@@ -1,6 +1,7 @@
 use super::*;
 #[cfg(test)]
 use crate::path_filter::{managed_entry, ManagedEntry, ManagedPathFilter};
+use crate::path_identity::{has_posix_root, normalize_separators};
 use rusqlite::{params, types::Value as SqlValue, Connection, OptionalExtension, Row};
 #[cfg(test)]
 use std::path::PathBuf;
@@ -42,10 +43,11 @@ struct WatcherUpsertWarning {
 }
 
 pub(crate) fn trim_trailing_path_separators(path: &str) -> &str {
+    let posix = has_posix_root(path);
     let mut end = path.len();
     while end > 1 {
         let current = &path[..end];
-        if !(current.ends_with('\\') || current.ends_with('/')) {
+        if !current.ends_with('/') && (posix || !current.ends_with('\\')) {
             break;
         }
         if end == 3 && current.as_bytes().get(1) == Some(&b':') {
@@ -182,7 +184,11 @@ fn descendant_glob(path: &str, separator: char) -> String {
             _ => pattern.push(ch),
         }
     }
-    if !path.ends_with(['/', '\\']) {
+    if has_posix_root(path) {
+        if !path.ends_with('/') {
+            pattern.push('/');
+        }
+    } else if !path.ends_with(['/', '\\']) {
         pattern.push(separator);
     }
     pattern.push('*');
@@ -193,8 +199,11 @@ fn descendant_glob(path: &str, separator: char) -> String {
 // Keep drive roots (C:/) and the filesystem root (/) intact.
 pub(crate) const SCAN_ROOT_CONTAINS_FILE: &str = r"(sr.normalized_path <> '' AND
     (f.path = sr.normalized_path COLLATE BINARY
-    OR instr(f.path, rtrim(sr.normalized_path, '/\') || '/') = 1
-    OR instr(f.path, rtrim(sr.normalized_path, '/\') || '\') = 1))";
+    OR CASE WHEN substr(sr.normalized_path, 1, 1) = '/' AND substr(sr.normalized_path, 1, 2) <> '//'
+        THEN instr(f.path, rtrim(sr.normalized_path, '/') || '/') = 1
+        ELSE instr(f.path, rtrim(sr.normalized_path, '/\') || '/') = 1
+          OR instr(f.path, rtrim(sr.normalized_path, '/\') || '\') = 1
+    END))";
 
 pub(crate) fn build_fts_query(input: &str) -> Option<String> {
     let phrases = input
@@ -251,7 +260,7 @@ fn normalize_path_for_db(path: &Path) -> String {
 }
 
 pub(crate) fn normalize_path_text(path: &str) -> String {
-    let normalized = path.replace('\\', "/");
+    let normalized = normalize_separators(path);
     if let Some(stripped) = normalized.strip_prefix("//?/UNC/") {
         return format!("//{stripped}");
     }
@@ -267,9 +276,9 @@ fn resolved_file_name(target_path: &str, new_name: &str) -> String {
         return trimmed.to_string();
     }
 
-    target_path
-        .trim_end_matches(['/', '\\'])
-        .rsplit(['/', '\\'])
+    normalize_separators(target_path)
+        .trim_end_matches('/')
+        .rsplit('/')
         .next()
         .filter(|value| !value.is_empty())
         .unwrap_or(target_path)
@@ -349,6 +358,10 @@ mod active_file_resolution_tests {
             ("/A_%", "/ABcd/doc", false),
             ("/Case", "/case/doc", false),
             ("/Case", "/CaseBackup/doc", false),
+            ("/Case", r"/Case\Backup/doc", false),
+            (r"/Case\", "/Case/sub/doc", false),
+            (r"/Case\", r"/Case\/doc", true),
+            (r"/Case\Backup", r"/Case\Backup/doc", true),
             ("/Case", "/Case", true),
             ("/", "/doc", true),
             ("D:/", "D:/dir/doc", true),
@@ -370,6 +383,17 @@ mod active_file_resolution_tests {
                 .unwrap();
             assert_eq!(result, (expected, expected), "{root} vs {path}");
         }
+    }
+
+    #[test]
+    fn posix_path_candidates_do_not_add_a_different_directory() {
+        let path = r"/Users/me/a\b/doc\name";
+        assert_eq!(normalize_path_text(path), path);
+        assert_eq!(parent_directory(path), r"/Users/me/a\b");
+        assert_eq!(path_lookup_candidates(path, path), [path]);
+        assert_eq!(trim_trailing_path_separators(r"/case\/"), r"/case\");
+        assert_eq!(normalize_path_text(r"C:\case\file"), "C:/case/file");
+        assert_eq!(normalize_path_text(r"\\?\UNC\host\share"), "//host/share");
     }
 
     #[test]
@@ -747,7 +771,7 @@ fn file_record_from_indexed(row: IndexedFileRow, now: &str) -> FileRecordDto {
 }
 
 pub(crate) fn parent_directory(path: &str) -> String {
-    let normalized = path.replace('\\', "/");
+    let normalized = normalize_separators(path);
     normalized
         .rsplit_once('/')
         .map(|(parent, _)| parent.to_string())

@@ -2095,7 +2095,7 @@ fn modified_unix_seconds(metadata: &std::fs::Metadata) -> i64 {
 }
 
 fn normalize_path(path: &Path) -> String {
-    path.to_string_lossy().replace('\\', "/")
+    crate::path_identity::normalize_path(path)
 }
 
 fn is_scan_cancelled(cancel_flag: &AtomicBool) -> bool {

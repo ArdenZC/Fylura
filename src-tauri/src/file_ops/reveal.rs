@@ -1,5 +1,7 @@
-use super::*;
+#[cfg(windows)]
+use super::validate_windows_path_component;
 use crate::path_identity::{normalize_text_for_platform, PathPlatform};
+use std::path::Path;
 
 // Only this entry point accepts a renderer path. ID-based callers instead
 // resolve the object through their own backend authority before reveal_path.
@@ -161,5 +163,5 @@ pub(crate) fn normalize_for_compare_for_os(path: &Path, os: &str) -> String {
         "macos" => PathPlatform::Macos,
         _ => PathPlatform::Unix,
     };
-    normalize_text_for_platform(&normalize_path(path), platform)
+    normalize_text_for_platform(&path.to_string_lossy(), platform)
 }

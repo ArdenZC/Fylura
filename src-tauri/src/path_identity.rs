@@ -38,7 +38,24 @@ pub fn current_platform() -> PathPlatform {
 }
 
 pub fn normalize_path(path: &Path) -> String {
+    if !cfg!(windows) && path.is_absolute() {
+        return path.to_string_lossy().into_owned();
+    }
     path.to_string_lossy().replace('\\', "/")
+}
+
+/// Stored paths also include Windows drives and UNC shares. In an absolute
+/// POSIX spelling a backslash belongs to the component, even at its end.
+pub(crate) fn has_posix_root(value: &str) -> bool {
+    value.starts_with('/') && !value.starts_with("//")
+}
+
+pub(crate) fn normalize_separators(value: &str) -> String {
+    if has_posix_root(value) {
+        value.to_owned()
+    } else {
+        value.replace('\\', "/")
+    }
 }
 
 pub fn normalize_for_compare(path: &Path) -> String {
@@ -189,6 +206,13 @@ pub(crate) fn shell_win32_path(value: &str) -> Result<String, &'static str> {
 }
 
 pub fn normalize_text_for_platform(value: &str, platform: PathPlatform) -> String {
+    if platform != PathPlatform::Windows && value.starts_with('/') {
+        return if value == "/" {
+            value.to_owned()
+        } else {
+            value.trim_end_matches('/').to_owned()
+        };
+    }
     let normalized = if platform == PathPlatform::Windows {
         normalize_extended_windows_path_text(value)
             .ok()
@@ -316,6 +340,20 @@ mod tests {
                 "verbatim-only or device path must be rejected: {value}"
             );
         }
+    }
+
+    #[test]
+    fn posix_backslashes_are_literal_in_native_comparison_keys() {
+        for platform in [PathPlatform::Macos, PathPlatform::Unix] {
+            let literal = r"/Users/me/part\name/item";
+            assert_eq!(normalize_text_for_platform(literal, platform), literal);
+            assert_ne!(
+                normalize_text_for_platform(literal, platform),
+                normalize_text_for_platform("/Users/me/part/name/item", platform)
+            );
+        }
+        #[cfg(unix)]
+        assert_eq!(normalize_path(Path::new(r"/a\b")), r"/a\b");
     }
 
     #[test]

@@ -3,7 +3,7 @@ import { useChromeContext } from "../../../contexts/AppContexts";
 import { useOperationQueueStore } from "../../../store/useOperationQueueStore";
 import type { PreviewExperienceController } from "../preview/previewExperienceController";
 import type { FileWorkbenchModel } from "./workbenchModel";
-import { fileLibraryPathPlatform, mutationRefreshKey } from "../pathSemantics";
+import { browsePathCrumbs, fileLibraryPathPlatform, mutationRefreshKey } from "../pathSemantics";
 
 export function useWorkbenchMutations(model: FileWorkbenchModel) {
   const { platform } = useChromeContext();
@@ -52,11 +52,10 @@ export function useWorkbenchMutations(model: FileWorkbenchModel) {
       : state.cleanupRestoreResult?.logs.flatMap((log) => log.status === "restored" ? [log.originalPath, log.trashPath] : []) ?? [];
     const affected = new Set<string>();
     for (const path of [...restoredPaths, ...cleanupPaths]) {
-      const normalized = path.replaceAll("\\", "/");
-      const separator = normalized.lastIndexOf("/");
-      if (separator >= 0) affected.add(normalized.slice(0, separator + 1));
+      const parent = browsePathCrumbs(path, fileLibraryPathPlatform(platform)).at(-2);
+      if (parent) affected.add(parent.path);
     }
     if (affected.size > 0) void afterMutation([...affected]);
-  }), [afterMutation]);
+  }), [afterMutation, platform]);
   return { previews, beforeMutation, afterMutation, mutationEpochs };
 }

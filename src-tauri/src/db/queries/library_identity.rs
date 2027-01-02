@@ -907,15 +907,15 @@ fn path_is_within(root: &str, path: &str) -> bool {
     path == root
         || path
             .strip_prefix(&root)
-            .is_some_and(|suffix| suffix.starts_with('/') || suffix.starts_with('\\'))
+            .is_some_and(|suffix| suffix.starts_with('/'))
 }
 
 fn normalized_path_key(path: &str) -> String {
-    let mut normalized = path.replace('\\', "/");
+    let mut normalized = crate::path_identity::normalize_separators(path);
     while normalized.len() > 1 && normalized.ends_with('/') {
         normalized.pop();
     }
-    if cfg!(windows) {
+    if cfg!(windows) && !crate::path_identity::has_posix_root(path) {
         normalized.make_ascii_lowercase();
     }
     normalized
@@ -923,6 +923,14 @@ fn normalized_path_key(path: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn posix_sibling_cannot_inherit_a_managed_root_claim() {
+        assert!(!super::path_is_within("/data/a", r"/data/a\b/doc"));
+        assert!(!super::path_is_within(r"/data/a\b", "/data/a/b/doc"));
+        assert!(super::path_is_within(r"/data/a\b", r"/data/a\b/doc"));
+        assert!(super::path_is_within(r"C:\root", "C:/root/doc"));
+    }
+
     use super::*;
     use crate::{
         db::Database,

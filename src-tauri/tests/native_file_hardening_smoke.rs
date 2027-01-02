@@ -2579,9 +2579,8 @@ fn native_file_hardening_smoke() {
         let cross_repeat_optimized_target =
             cross_repeat_optimized_destination.join("copy-performance-1g.bin");
         for target in [&cross_repeat_legacy_target, &cross_repeat_optimized_target] {
-            let target_identity =
-                fylura_tauri::fs_safety::identity::capture_identity(&target, None)
-                    .expect("hash repeated cross-volume target");
+            let target_identity = fylura_tauri::fs_safety::identity::capture_identity(target, None)
+                .expect("hash repeated cross-volume target");
             assert_eq!(
                 target_identity.full_hash,
                 cross_repeat_source_identity.full_hash
@@ -2712,7 +2711,7 @@ fn native_file_hardening_smoke() {
             let start = std::time::Instant::now();
             let preview_start = std::time::Instant::now();
             let preview = fylura_tauri::file_ops::native_qa_transfer_copy_preview(
-                &directory_source,
+                directory_source,
                 destination,
             )
             .expect("create Windows 100k directory Copy preview");
@@ -3123,12 +3122,13 @@ fn secondary_target_root(fixture_root: &Path, run_id: &str) -> PathBuf {
     );
     if let Ok(configured) = env::var("ZEN_CANVAS_NATIVE_QA_SECONDARY_TEMP") {
         let configured = PathBuf::from(configured);
-        if configured.is_absolute() && fs::create_dir_all(&configured).is_ok() {
-            if physical_volume_id(&configured) != source_volume_id {
-                return configured
-                    .join(format!("zen-canvas-final-hardening-v413-{run_id}"))
-                    .join("target-volume");
-            }
+        if configured.is_absolute()
+            && fs::create_dir_all(&configured).is_ok()
+            && physical_volume_id(&configured) != source_volume_id
+        {
+            return configured
+                .join(format!("zen-canvas-final-hardening-v413-{run_id}"))
+                .join("target-volume");
         }
     }
     for drive in b'C'..=b'Z' {
@@ -3172,16 +3172,27 @@ fn remove_isolated_fixture_if_present(path: &Path) {
 }
 
 fn clear_fixture_readonly(path: &Path) -> std::io::Result<()> {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
     let metadata = fs::symlink_metadata(path)?;
-    if metadata.is_dir() && !metadata.file_type().is_symlink() {
+    if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Ok(());
+    }
+    if metadata.is_dir() {
         for entry in fs::read_dir(path)? {
             clear_fixture_readonly(&entry?.path())?;
         }
     }
     if metadata.permissions().readonly() {
-        let mut permissions = metadata.permissions();
-        permissions.set_readonly(false);
-        fs::set_permissions(path, permissions)?;
+        // Undo the fixture's +H / +R flags without following a link.
+        let status = Command::new("attrib.exe")
+            .args(["-H", "-R"])
+            .arg(path)
+            .arg("/L")
+            .status()?;
+        if !status.success() || fs::symlink_metadata(path)?.permissions().readonly() {
+            return Err(std::io::Error::other("failed to clear fixture attributes"));
+        }
     }
     Ok(())
 }

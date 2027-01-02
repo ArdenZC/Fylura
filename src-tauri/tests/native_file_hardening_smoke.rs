@@ -1653,12 +1653,18 @@ fn native_file_hardening_smoke() {
         );
         match denied_result {
             Ok(denied_result) => assert_eq!(denied_result.logs[0].status, "failed"),
-            Err(error) => assert!(
-                error
-                    .to_string()
-                    .contains("transfer_destination_identity:io: Access is denied"),
-                "execution must report the revoked destination permission explicitly: {error}"
-            ),
+            Err(error) => {
+                // Windows formats the OS message in the runner's display language.
+                let denied = std::io::Error::from_raw_os_error(
+                    windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED as i32,
+                );
+                assert!(
+                    error
+                        .to_string()
+                        .contains(&format!("transfer_destination_identity:io: {denied}")),
+                    "execution must report the revoked destination permission explicitly: {error}"
+                );
+            }
         }
         assert!(denied_source.join("nested").join("payload.bin").is_file());
         assert_eq!(

@@ -3284,14 +3284,18 @@ impl Database {
             ));
         }
 
-        let rule_recovery_succeeded = input.rule_recovery_succeeded && !watcher_changed_during_scan;
+        let rule_recovery_succeeded =
+            success && input.rule_recovery_succeeded && !watcher_changed_during_scan;
         let rule_failure_pending = !rule_recovery_succeeded
             && (matches!(
                 root_watcher_error_code.as_deref(),
                 Some("watcher_rule_failure" | "watcher_rule_retry_exhausted")
             ) || root_rule_recovery_required
                 || input.error_code.as_deref() == Some("watcher_rule_failure"));
-        let effective_terminal_status = if watcher_changed_during_scan || rule_failure_pending {
+        // Pending rule recovery survives an unsuccessful scan independently of
+        // that scan's terminal status, root health and diagnostic.
+        let rule_failure_warning = success && rule_failure_pending;
+        let effective_terminal_status = if watcher_changed_during_scan || rule_failure_warning {
             "completed_with_warnings"
         } else {
             input.terminal_status.as_str()
@@ -3299,14 +3303,14 @@ impl Database {
         let durable_success = success && !watcher_changed_during_scan && !rule_failure_pending;
         let final_error_code = if watcher_changed_during_scan {
             Some("watcher_changed_during_scan")
-        } else if rule_failure_pending {
+        } else if rule_failure_warning {
             Some("watcher_rule_failure")
         } else {
             input.error_code.as_deref()
         };
         let final_error_message = if watcher_changed_during_scan {
             Some("Filesystem changes arrived while the scan was running; a follow-up reconciliation is required.")
-        } else if rule_failure_pending {
+        } else if rule_failure_warning {
             input
                 .error_message
                 .as_deref()
@@ -3373,7 +3377,7 @@ impl Database {
             || (durable_success
                 && requires_listener
                 && crate::settings::check_managed_root(&tx, &record.dto.root_path).is_err());
-        let health = if watcher_changed_during_scan || rule_failure_pending || unmonitored {
+        let health = if watcher_changed_during_scan || rule_failure_warning || unmonitored {
             "reconciliation_required"
         } else if success {
             if effective_terminal_status == "completed_with_warnings" {
@@ -3458,7 +3462,7 @@ impl Database {
                 run_id,
                 record.dto.generation,
                 record.current_watcher_revision,
-                bool_to_i64(rule_failure_pending),
+                bool_to_i64(rule_failure_warning),
                 bool_to_i64(rule_recovery_succeeded),
                 bool_to_i64(rule_failure_pending),
                 bool_to_i64(unmonitored),
@@ -4119,33 +4123,20 @@ fn update_session_projection_tx(
         .iter()
         .filter(|status| matches!(status.as_str(), "queued" | "cancelled_not_started"))
         .count() as i64;
-    // Duplicate detection runs over rows that were successfully indexed; its
-    // correctness does not depend on the index being *complete*.  A run that ended in
-    // `requires_reconciliation` still persisted every file it managed to observe, so
-    // suppressing dedupe there would drop a user-requested result for a reason that
-    // does not affect it.  Only a run that indexed nothing is ineligible.
-    let dedupe_eligible_root_count = statuses
-        .iter()
-        .filter(|status| {
-            matches!(
-                status.as_str(),
-                "completed" | "completed_with_warnings" | "requires_reconciliation"
-            )
-        })
-        .count() as i64;
-    let dedupe_pending = terminal
-        && matches!(
-            status,
-            "completed" | "completed_with_warnings" | "requires_reconciliation"
-        )
+    // Dispatch and restart recovery can only claim successful sessions.
+    let project_dedupe = terminal
         && session.dedupe_requested
-        && dedupe_eligible_root_count > 0
         && matches!(
             session.dedupe_dispatch_state.as_str(),
             "not_requested" | "pending" | "unknown" | "failed"
         );
+    let dedupe_pending = project_dedupe
+        && matches!(status, "completed" | "completed_with_warnings")
+        && completed_root_count > 0;
     let dedupe_state = if dedupe_pending {
         "pending"
+    } else if project_dedupe && status == "requires_reconciliation" {
+        "suppressed"
     } else {
         &session.dedupe_dispatch_state
     };
@@ -7230,6 +7221,50 @@ mod tests {
     }
 
     #[test]
+    fn dedupe_is_suppressed_when_any_root_requires_reconciliation() {
+        let db = test_db("dedupe-incomplete");
+        let root = format!("/tmp/zen-canvas-dedupe-{}", new_job_id("root"));
+        let mut options = request(&root, "dedupe-incomplete");
+        options.request.roots.push(format!("{root}-second"));
+        options.request.dedupe = true;
+        let admission = db.admit_managed_scan(&options).unwrap();
+        for (index, status) in ["requires_reconciliation", "completed"]
+            .into_iter()
+            .enumerate()
+        {
+            let run = db.claim_queued_scan_run(&admission.runs[index].id).unwrap();
+            let result = db
+                .finalize_scan_run(
+                    &run.dto.id,
+                    run.dto.revision,
+                    run.root_revision,
+                    run.session_revision,
+                    &ScanFinalizeInput {
+                        terminal_status: status.to_string(),
+                        error_code: (index == 0).then(|| "coverage_incomplete".to_string()),
+                        error_message: None,
+                        allow_stale_reconciliation: false,
+                        rule_recovery_succeeded: false,
+                    },
+                )
+                .unwrap();
+            assert!(!result.dedupe_pending);
+            if index == 0 {
+                assert_eq!(result.session.status, "running");
+                assert_eq!(result.session.dedupe_dispatch_state, "not_requested");
+            }
+        }
+        let session = db.get_scan_session(&admission.session.id).unwrap();
+        assert_eq!(session.status, "requires_reconciliation");
+        assert_eq!(session.completed_root_count, 1);
+        assert!(session.dedupe_requested);
+        assert_eq!(session.dedupe_dispatch_state, "suppressed");
+        assert_eq!(session.dedupe_attempt_count, 0);
+        assert!(db.list_dedupe_dispatch_candidates(1).unwrap().is_empty());
+        assert!(db.claim_dedupe_dispatch(&session.id).unwrap().is_none());
+    }
+
+    #[test]
     fn cancellation_is_rejected_after_stale_reconciliation_has_committed() {
         let db = test_db("cancel-finalizing");
         let root = format!("/tmp/zen-canvas-scan-finalizing-{}", new_job_id("root"));
@@ -8705,6 +8740,79 @@ mod tests {
             pending.active_run_id.as_deref(),
             Some(running.dto.id.as_str())
         );
+    }
+
+    #[test]
+    fn pending_rule_recovery_preserves_unsuccessful_scan_outcomes() {
+        let db = test_db("watcher-rule-unsuccessful");
+        for (status, code, expected_health) in [
+            ("cancelled", "cancelled", "reconciliation_required"),
+            ("failed", "worker_failure", "reconciliation_required"),
+            (
+                "interrupted",
+                "process_interrupted",
+                "reconciliation_required",
+            ),
+            ("requires_reconciliation", "root_missing", "missing"),
+            (
+                "requires_reconciliation",
+                "root_permission",
+                "permission_required",
+            ),
+        ] {
+            let root = format!("/tmp/zen-canvas-rule-{}", new_job_id("root"));
+            let mut options = request(&root, code);
+            options.request.dedupe = true;
+            let admission = db.admit_managed_scan(&options).unwrap();
+            let root_id = &admission.runs[0].scan_root_id;
+            assert!(db
+                .mark_watcher_reconciliation(root_id, "watcher_rule_failure", "rule failed")
+                .unwrap());
+            let mut run = db.claim_queued_scan_run(&admission.runs[0].id).unwrap();
+            if status == "cancelled" {
+                run = db.request_scan_cancellation(&run.dto.id).unwrap();
+            }
+            let result = db
+                .finalize_scan_run(
+                    &run.dto.id,
+                    run.dto.revision,
+                    run.root_revision,
+                    run.session_revision,
+                    &ScanFinalizeInput {
+                        terminal_status: status.to_string(),
+                        error_code: Some(code.to_string()),
+                        error_message: Some("scan stopped".to_string()),
+                        allow_stale_reconciliation: false,
+                        rule_recovery_succeeded: false,
+                    },
+                )
+                .unwrap();
+            assert_eq!(result.run.dto.status, status);
+            assert_eq!(result.run.dto.error_code.as_deref(), Some(code));
+            assert_eq!(
+                result.run.dto.error_message.as_deref(),
+                Some("scan stopped")
+            );
+            assert_eq!(result.session.roots[0].status, status);
+            assert_eq!(result.session.status, status);
+            assert_eq!(result.session.completed_root_count, 0);
+            assert!(!result.dedupe_pending);
+            let health = db.get_scan_root_health(Some(root_id), None).unwrap();
+            assert_eq!(health.health_status, expected_health);
+            assert_eq!(health.last_error_code.as_deref(), Some(code));
+            assert_eq!(health.last_error_message.as_deref(), Some("scan stopped"));
+            assert!(health.needs_reconciliation);
+            assert!(health.watcher_rule_recovery_required);
+            assert_eq!(health.last_successful_generation, None);
+            assert_eq!(
+                health.watcher_last_error_code.as_deref(),
+                Some("watcher_rule_failure")
+            );
+            assert_eq!(
+                health.watcher_last_error_message.as_deref(),
+                Some("rule failed")
+            );
+        }
     }
 
     #[test]

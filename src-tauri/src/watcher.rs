@@ -1823,32 +1823,41 @@ pub(crate) fn emit_watcher_reconciliation_status<R: Runtime>(
     let Ok(root) = db.get_scan_root_health(Some(root_id), None) else {
         return;
     };
-    let payload = WatcherReconciliationStatusEvent {
-        scan_root_id: root.id,
-        path: root.normalized_path,
-        root_revision: root.revision,
-        watcher_revision: root.watcher_revision,
-        watcher_applied_revision: root.watcher_applied_revision,
-        pending: root.watcher_revision > root.watcher_applied_revision
-            || root.needs_reconciliation
-            || root.watcher_rule_recovery_required,
-        needs_reconciliation: root.needs_reconciliation || root.watcher_rule_recovery_required,
-        watcher_rule_recovery_required: root.watcher_rule_recovery_required,
-        health_status: if root.watcher_rule_recovery_required {
-            "reconciliation_required".to_string()
-        } else {
-            root.health_status
-        },
-        active_run_id: root.active_run_id,
-        last_event_at: root.watcher_last_event_at,
-        last_applied_at: root.watcher_last_applied_at,
-        last_error_code: root.watcher_last_error_code.or(root.last_error_code),
-        last_error_message: root.watcher_last_error_message.or(root.last_error_message),
-        pending_batch: (root.watcher_revision - root.watcher_applied_revision).max(0),
-        timestamp: current_timestamp_ms() as i64,
-    };
+    let payload = WatcherReconciliationStatusEvent::from(root);
     if let Err(error) = app.emit(WATCHER_RECONCILIATION_STATUS_EVENT_NAME, payload) {
         eprintln!("Failed to emit watcher reconciliation status: {error}");
+    }
+}
+
+impl From<crate::db::scan::ScanRootDto> for WatcherReconciliationStatusEvent {
+    fn from(root: crate::db::scan::ScanRootDto) -> Self {
+        // Keep the root's more specific health visible while a separate
+        // rule retry is pending. Events and a fresh hydration must agree.
+        let health_status = match root.health_status.as_str() {
+            "permission_required" | "missing" => root.health_status,
+            _ if root.watcher_rule_recovery_required => "reconciliation_required".into(),
+            _ => root.health_status,
+        };
+        Self {
+            scan_root_id: root.id,
+            path: root.normalized_path,
+            root_revision: root.revision,
+            watcher_revision: root.watcher_revision,
+            watcher_applied_revision: root.watcher_applied_revision,
+            pending: root.watcher_revision > root.watcher_applied_revision
+                || root.needs_reconciliation
+                || root.watcher_rule_recovery_required,
+            needs_reconciliation: root.needs_reconciliation || root.watcher_rule_recovery_required,
+            watcher_rule_recovery_required: root.watcher_rule_recovery_required,
+            health_status,
+            active_run_id: root.active_run_id,
+            last_event_at: root.watcher_last_event_at,
+            last_applied_at: root.watcher_last_applied_at,
+            last_error_code: root.watcher_last_error_code.or(root.last_error_code),
+            last_error_message: root.watcher_last_error_message.or(root.last_error_message),
+            pending_batch: (root.watcher_revision - root.watcher_applied_revision).max(0),
+            timestamp: current_timestamp_ms() as i64,
+        }
     }
 }
 

@@ -8812,6 +8812,14 @@ mod tests {
                 health.watcher_last_error_message.as_deref(),
                 Some("rule failed")
             );
+            let payload = crate::watcher::WatcherReconciliationStatusEvent::from(health);
+            assert_eq!(payload.health_status, expected_health);
+            assert!(payload.pending && payload.needs_reconciliation);
+            assert!(payload.watcher_rule_recovery_required);
+            assert_eq!(
+                payload.last_error_code.as_deref(),
+                Some("watcher_rule_failure")
+            );
         }
     }
 

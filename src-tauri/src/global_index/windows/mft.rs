@@ -3,8 +3,6 @@ use crate::global_index::coordinator::{GlobalIndexError, GlobalIndexSink};
 use crate::global_index::models::{
     GlobalEntryInput, GlobalSourceDescriptor, PROVIDER_WINDOWS_MFT_USN,
 };
-#[cfg(test)]
-use std::collections::HashMap;
 mod paths;
 use paths::MftPathResolver;
 use std::path::PathBuf;
@@ -204,69 +202,6 @@ fn report_initial_index_timings(timings: &MftInitialIndexTimings, succeeded: boo
         timings.checkpoint_us,
         timings.total_us
     ));
-}
-
-#[cfg(test)]
-fn resolve_directory_paths(
-    root: &str,
-    directories: &[MftRecord],
-) -> (HashMap<String, String>, HashMap<String, String>) {
-    let mut by_key = HashMap::new();
-    let mut by_reference = HashMap::new();
-    let mut unresolved = directories.iter().collect::<Vec<_>>();
-    for directory in directories {
-        let file_reference_is_root = is_ntfs_root_reference(&directory.file_reference);
-        let parent_reference_is_root = is_ntfs_root_reference(&directory.parent_reference);
-        if file_reference_is_root {
-            by_key.insert(record_key(directory), root.to_string());
-            by_reference
-                .entry(directory.file_reference.clone())
-                .or_insert_with(|| root.to_string());
-        }
-        if parent_reference_is_root {
-            // FSCTL_ENUM_USN_DATA may include child records without yielding a
-            // conventional self-parenting root record. NTFS reserves MFT
-            // record 5 for the volume root, so its parent reference is enough
-            // to seed path resolution without inventing a root record.
-            by_reference
-                .entry(directory.parent_reference.clone())
-                .or_insert_with(|| root.to_string());
-        }
-        if directory.name == "." || directory.parent_reference == directory.file_reference {
-            by_key.insert(record_key(directory), root.to_string());
-            by_reference
-                .entry(directory.file_reference.clone())
-                .or_insert_with(|| root.to_string());
-        }
-    }
-    loop {
-        let mut progressed = false;
-        unresolved.retain(|directory| {
-            let key = record_key(directory);
-            if by_key.contains_key(&key) {
-                return false;
-            }
-            let Some(parent) = by_reference.get(&directory.parent_reference) else {
-                return true;
-            };
-            let path = join_windows_path(parent, &directory.name);
-            by_key.insert(key, path.clone());
-            by_reference
-                .entry(directory.file_reference.clone())
-                .and_modify(|current| {
-                    if path.len() < current.len() {
-                        *current = path.clone();
-                    }
-                })
-                .or_insert(path);
-            progressed = true;
-            false
-        });
-        if !progressed || unresolved.is_empty() {
-            break;
-        }
-    }
-    (by_key, by_reference)
 }
 
 fn ntfs_record_number(reference: &str) -> Option<u64> {
@@ -606,35 +541,6 @@ fn join_windows_path(parent: &str, name: &str) -> String {
     } else {
         format!(r"{parent}\{name}")
     }
-}
-
-#[cfg(test)]
-fn record_key(record: &MftRecord) -> String {
-    format!(
-        "{}\0{}\0{}",
-        record.file_reference, record.parent_reference, record.name
-    )
-}
-
-#[cfg(test)]
-fn reconstruct_paths(root: &str, records: &[MftRecord]) -> HashMap<String, String> {
-    let directories = records
-        .iter()
-        .filter(|record| record.attributes & FILE_ATTRIBUTE_DIRECTORY != 0)
-        .cloned()
-        .collect::<Vec<_>>();
-    let (mut paths, parent_paths) = resolve_directory_paths(root, &directories);
-    for record in records {
-        if record.attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
-            continue;
-        }
-        let path = parent_paths
-            .get(&record.parent_reference)
-            .map(|parent| join_windows_path(parent, &record.name))
-            .unwrap_or_else(|| join_windows_path(root, &record.name));
-        paths.insert(record_key(record), path);
-    }
-    paths
 }
 
 pub(crate) fn open_volume(mount_path: &str) -> Result<HANDLE, GlobalIndexError> {
@@ -1003,38 +909,35 @@ mod tests {
 
     #[test]
     fn reconstructs_parent_late_and_orphan_records_without_looping() {
-        let records = vec![
-            MftRecord {
-                file_reference: "2".to_string(),
-                parent_reference: "1".to_string(),
-                name: "child.txt".to_string(),
-                timestamp: None,
-                reason: 0,
-                attributes: 0,
-            },
-            MftRecord {
-                file_reference: "1".to_string(),
-                parent_reference: "1".to_string(),
-                name: ".".to_string(),
-                timestamp: None,
-                reason: 0,
-                attributes: FILE_ATTRIBUTE_DIRECTORY,
-            },
-            MftRecord {
-                file_reference: "3".to_string(),
-                parent_reference: "3".to_string(),
-                name: "loop".to_string(),
-                timestamp: None,
-                reason: 0,
-                attributes: FILE_ATTRIBUTE_DIRECTORY,
-            },
-        ];
-        let paths = reconstruct_paths("C:\\", &records);
-        assert_eq!(
-            paths.get("2\u{0}1\u{0}child.txt"),
-            Some(&"C:\\child.txt".to_string())
-        );
-        assert!(paths.contains_key("3\u{0}3\u{0}loop"));
+        let mut resolver = MftPathResolver::new("C:\\", true);
+        let child = MftRecord {
+            file_reference: "2".into(),
+            parent_reference: "1".into(),
+            name: "child.txt".into(),
+            timestamp: None,
+            reason: 0,
+            attributes: 0,
+        };
+        assert!(resolver.push(child.clone()).is_empty());
+        let parent = MftRecord {
+            file_reference: "1".into(),
+            parent_reference: "0001000000000005".into(),
+            name: "parent".into(),
+            attributes: FILE_ATTRIBUTE_DIRECTORY,
+            ..child
+        };
+        let entries = resolver.push(parent.clone());
+        assert_eq!(entries[1].1, "C:\\parent\\child.txt");
+        let cycle = MftRecord {
+            file_reference: "3".into(),
+            parent_reference: "3".into(),
+            name: "loop".into(),
+            ..parent
+        };
+        assert!(matches!(
+            resolver.resolve(cycle, &AtomicBool::new(false), |_, _| panic!()),
+            Err(GlobalIndexError::RebuildRequired(_))
+        ));
     }
 
     #[test]
@@ -1089,41 +992,21 @@ mod tests {
 
     #[test]
     fn preserves_multiple_directory_entries_for_a_hard_linked_file() {
-        let records = vec![
-            MftRecord {
-                file_reference: "7".to_string(),
-                parent_reference: "1".to_string(),
-                name: "left.txt".to_string(),
+        let mut resolver = MftPathResolver::new("C:\\", true);
+        for name in ["left.txt", "right.txt"] {
+            let record = MftRecord {
+                file_reference: "7".into(),
+                parent_reference: "0001000000000005".into(),
+                name: name.into(),
                 timestamp: None,
                 reason: 0,
                 attributes: 0,
-            },
-            MftRecord {
-                file_reference: "7".to_string(),
-                parent_reference: "1".to_string(),
-                name: "right.txt".to_string(),
-                timestamp: None,
-                reason: 0,
-                attributes: 0,
-            },
-            MftRecord {
-                file_reference: "1".to_string(),
-                parent_reference: "1".to_string(),
-                name: ".".to_string(),
-                timestamp: None,
-                reason: 0,
-                attributes: FILE_ATTRIBUTE_DIRECTORY,
-            },
-        ];
-        let paths = reconstruct_paths("C:\\", &records);
-        assert_eq!(
-            paths.get("7\u{0}1\u{0}left.txt"),
-            Some(&"C:\\left.txt".to_string())
-        );
-        assert_eq!(
-            paths.get("7\u{0}1\u{0}right.txt"),
-            Some(&"C:\\right.txt".to_string())
-        );
+            };
+            let rows = resolver.push(record);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].0.file_reference, "7");
+            assert_eq!(rows[0].1, format!("C:\\{name}"));
+        }
     }
 
     #[test]
@@ -1147,19 +1030,11 @@ mod tests {
             reason: 0,
             attributes: FILE_ATTRIBUTE_DIRECTORY,
         };
-        let directory_key = record_key(&directory);
-        let directories = [directory];
-
-        let (paths, parents) = resolve_directory_paths("C:\\", &directories);
-
-        assert_eq!(
-            parents.get(root_reference).map(String::as_str),
-            Some("C:\\")
-        );
-        assert_eq!(
-            paths.get(&directory_key).map(String::as_str),
-            Some("C:\\Users")
-        );
+        let mut resolver = MftPathResolver::new("C:\\", true);
+        let rows = resolver.push(directory);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].1, "C:\\Users");
+        assert_eq!(resolver.pending_records, 0);
     }
 
     #[test]

@@ -523,6 +523,9 @@ pub(crate) fn operation_phase_for_log(log: &OperationLogDto) -> &'static str {
         return "completed";
     }
     match log.operation_phase.as_str() {
+        // The completed notification follows publication. Its own durable
+        // write can fail, leaving a real destination requiring inspection.
+        "completed" if log.status == "manual_review" => "target_committed",
         "prepared" => "prepared",
         "source_claimed" => "source_claimed",
         "copying" => "copying",

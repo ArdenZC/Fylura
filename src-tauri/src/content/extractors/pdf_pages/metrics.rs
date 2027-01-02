@@ -113,12 +113,19 @@ impl Graph<'_> {
             for (i, w) in widths.iter().enumerate() {
                 insert(first + i, w)?;
             }
-        } else {
+        } else if matches!(
+            font.field(b"/Encoding"),
+            None | Some(Value::Atom(b"/WinAnsiEncoding"))
+        ) {
+            // A Differences dictionary can remap an ASCII code to a much
+            // wider glyph. Only use built-in widths for known encodings.
             metrics.fallback = match font.field(b"/BaseFont") {
                 Some(Value::Atom(b"/Helvetica")) => 556.,
                 Some(Value::Atom(b"/Courier")) => 600.,
                 _ => 0.,
             };
+        } else {
+            metrics.fallback = 0.;
         }
         Ok(metrics)
     }

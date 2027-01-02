@@ -3078,6 +3078,110 @@ fn fixture_file_hash(path: &Path) -> blake3::Hash {
 }
 
 #[test]
+fn interrupted_system_trash_needs_a_persisted_handoff_and_absent_source() {
+    for (committed, reappeared) in [(true, true), (true, false), (false, false)] {
+        let mut f = Fixture::unindexed();
+        let request = ExecuteMovesRequest {
+            operations: vec![OperationPreviewRequest {
+                id: "shell-reopen".into(),
+                file_id: f.id.clone(),
+                operation_type: "move_to_system_trash".into(),
+                source_path: normalize_path(&f.source),
+                target_path: "System Trash".into(),
+                old_name: "original.txt".into(),
+                new_name: "original.txt".into(),
+                is_executable: Some(true),
+            }],
+        };
+        persist_pending_operation_journal(&f.db, &request, "shell-reopen", "1").unwrap();
+        // Exercise journal recovery without touching the user's actual trash.
+        let retained = f.root.join("retained.txt");
+        fs::rename(&f.source, &retained).unwrap();
+        if committed {
+            let mut log = f.db.get_pending_operation_logs().unwrap().remove(0);
+            log.operation_phase = "target_committed".into();
+            f.db.update_operation_phase(&log).unwrap();
+        }
+        if reappeared {
+            fs::rename(&retained, &f.source).unwrap();
+        }
+        drop(f.db);
+        f.db = Database::open(f.root.join("fixture.sqlite3")).unwrap();
+        assert_eq!(reconcile_pending_operation_journal(&f.db).unwrap(), 1);
+        assert_eq!(reconcile_pending_operation_journal(&f.db).unwrap(), 0);
+        let log = f.db.get_operation_logs(Some(1)).unwrap().remove(0);
+        if committed && !reappeared {
+            assert_eq!(log.status, "success");
+            assert_eq!(log.restore_status, "unavailable");
+        } else {
+            assert_eq!(log.status, "manual_review");
+            assert_eq!(log.restore_status, "manual_review");
+            assert_ne!(log.operation_phase, "rolled_back");
+        }
+        assert!(!log.can_undo && !log.can_restore);
+        assert_eq!(
+            fs::read(if reappeared { &f.source } else { &retained }).unwrap(),
+            b"owned fixture"
+        );
+        f.finish();
+    }
+}
+
+#[test]
+fn interrupted_create_path_write_keeps_the_committed_file_or_folder_for_review() {
+    for action in [TransferAction::CreateFile, TransferAction::CreateDirectory] {
+        let f = Fixture::new();
+        let runtime = runtime(&f);
+        let target = f.root.join("new-entry");
+        let directory = matches!(action, TransferAction::CreateDirectory);
+        let plan = runtime
+            .preview_transfer(TransferPreviewRequest {
+                destination_browse: None,
+                ticket_ids: vec![],
+                action,
+                destination_directory: normalize_path(&f.root),
+                destination_entry: None,
+                new_name: Some("new-entry".into()),
+                new_names: Default::default(),
+                keep_both: vec![],
+                overwrite: vec![],
+                skip: vec![],
+            })
+            .unwrap();
+        let request = runtime
+            .take_transfer(TransferExecuteRequest {
+                preview_id: plan.id,
+                confirmed: true,
+            })
+            .unwrap();
+        rusqlite::Connection::open(f.root.join("fixture.sqlite3"))
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER reject_created_path BEFORE UPDATE OF path_before ON operation_logs
+             WHEN NEW.status='pending'
+             BEGIN SELECT RAISE(ABORT, 'injected path persistence failure'); END;",
+            )
+            .unwrap();
+        let result = execute_moves_with_persistence(&f.db, request).unwrap();
+        assert_eq!(result.logs[0].status, "manual_review");
+        assert!(if directory {
+            target.is_dir()
+        } else {
+            target.is_file()
+        });
+        let log = f.db.get_operation_logs(Some(1)).unwrap().remove(0);
+        assert_eq!(log.operation_phase, "target_committed");
+        assert_eq!(log.status, "manual_review");
+        assert!(!log.can_undo && !log.can_restore);
+        assert!(log.source_claim_path.is_none());
+        assert_eq!(reconcile_pending_operation_journal(&f.db).unwrap(), 0);
+        runtime.dispose();
+        drop(runtime);
+        f.finish();
+    }
+}
+
+#[test]
 fn fl24_create_folder_uses_preview_confirm_and_non_restorable_journal() {
     let f = Fixture::new();
     let runtime = runtime(&f);

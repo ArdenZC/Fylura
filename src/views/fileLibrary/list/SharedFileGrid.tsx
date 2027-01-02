@@ -301,7 +301,7 @@ export function SharedFileGrid({
         tabIndex={0}
         aria-label={ariaLabel}
         aria-multiselectable="true"
-        aria-rowcount={interaction.source === "browse" && interaction.hasMore ? undefined : rowCount}
+        aria-rowcount={interaction.rowCountIsExact ? rowCount : undefined}
         aria-colcount={columns}
         aria-busy={interaction.isLoadingMore}
         aria-activedescendant={focusedEntry === undefined ? undefined : gridCellDomId(focusedEntry, pane?.id)}

@@ -52,7 +52,7 @@ fn visible(el: X<'_>) -> bool {
             )
     })
 }
-fn value(el: X<'_>) -> String {
+fn value(el: X<'_>, partial: &mut bool) -> String {
     let mut buf = String::new();
     for x in el.descendants().filter(|&p| visible(p)) {
         if x.is_text() {
@@ -68,6 +68,7 @@ fn value(el: X<'_>) -> String {
         }
         if buf.len() > 65536 {
             buf.truncate(buf.floor_char_boundary(65536));
+            *partial = true;
             break;
         }
     }
@@ -158,7 +159,8 @@ fn sheets(body: X<'_>, active: &dyn Fn() -> bool) -> Option<Output> {
             {
                 let to = (x + number(cell, "number-columns-repeated")).min(16384);
                 if tag(cell) == "table-cell" && visible(cell) {
-                    let mut cell_text = value(cell);
+                    let mut clipped = false;
+                    let mut cell_text = value(cell, &mut clipped);
                     if cell_text.is_empty() {
                         cell_text = [
                             "string-value",
@@ -182,7 +184,7 @@ fn sheets(body: X<'_>, active: &dyn Fn() -> bool) -> Option<Output> {
                                     .or_insert_with(|| cells::odf(st, &mut formats))
                             })
                             .unwrap_or(0);
-                        cells.push((x, to, across, down, display_line(&cell_text), id));
+                        cells.push((x, to, across, down, display_line(&cell_text), id, clipped));
                     }
                 }
                 x = to;
@@ -200,7 +202,7 @@ fn sheets(body: X<'_>, active: &dyn Fn() -> bool) -> Option<Output> {
                     if let Some(h) = height {
                         styled = styled.prop("ht", h as f64 / 12700.);
                     }
-                    for (start, to, across, down, v, id) in &cells {
+                    for (start, to, across, down, v, id, clipped) in &cells {
                         for col in *start..*to {
                             count += 1;
                             if count > MAX_NODES || out.len() + v.len() + 32 > MAX_TEXT {
@@ -210,6 +212,7 @@ fn sheets(body: X<'_>, active: &dyn Fn() -> bool) -> Option<Output> {
                             if hidden.get(col) == Some(&true) {
                                 continue;
                             }
+                            partial |= *clipped;
                             cells::cell(&mut styled, col, base, *id);
                             let _ = writeln!(out, "{}\t{}", point(col, base), v);
                             if across + down > 2 {
@@ -242,7 +245,13 @@ fn style_map(root: X<'_>) -> Styles<'_> {
 fn style<'a>(el: X<'a>, styles: &Styles<'a>) -> Option<X<'a>> {
     styles.get(attr(el, "style-name")?).copied()
 }
-fn paragraph(el: X<'_>, styles: &Styles<'_>, slide: bool, out: &mut String) -> Node {
+fn paragraph(
+    el: X<'_>,
+    styles: &Styles<'_>,
+    slide: bool,
+    out: &mut String,
+    partial: &mut bool,
+) -> Node {
     let mut para = n("p");
     let mut run = n("rPr");
     let mut props = n("pPr");
@@ -313,7 +322,7 @@ fn paragraph(el: X<'_>, styles: &Styles<'_>, slide: bool, out: &mut String) -> N
             run.c.push(n("sz").prop("val", pt * 2));
         }
     }
-    let mut v = value(el);
+    let mut v = value(el, partial);
     if el.ancestors().any(|a| tag(a) == "list-item") {
         v.insert_str(0, "• ");
     }
@@ -436,7 +445,7 @@ pub(super) fn read<R: Read + Seek>(
                             partial = true;
                         }
                     } else {
-                        paras.push(paragraph(item, &styles, true, &mut out));
+                        paras.push(paragraph(item, &styles, true, &mut out, &mut partial));
                     }
                 }
                 if !paras.is_empty() {
@@ -470,14 +479,20 @@ pub(super) fn read<R: Read + Seek>(
                 for row in el
                     .descendants()
                     .filter(|&x| tag(x) == "table-row" && visible(x))
-                    .take(512)
                 {
+                    if table.c.len() >= 512 {
+                        partial = true;
+                        break;
+                    }
                     let mut tr = n("tr");
                     for cell in row
                         .children()
                         .filter(|&x| tag(x) == "table-cell" && visible(x))
-                        .take(64)
                     {
+                        if tr.c.len() >= 64 {
+                            partial = true;
+                            break;
+                        }
                         count += 1;
                         if count > MAX_NODES / 5 || out.len() > MAX_TEXT {
                             partial = true;
@@ -485,7 +500,7 @@ pub(super) fn read<R: Read + Seek>(
                         }
                         let span = number(cell, "number-columns-spanned").min(64);
                         let props = n("tcPr").kids(vec![n("gridSpan").prop("val", span)]);
-                        let v = value(cell);
+                        let v = value(cell, &mut partial);
                         out.push_str(&v);
                         out.push('\t');
                         tr.c.push(
@@ -501,7 +516,7 @@ pub(super) fn read<R: Read + Seek>(
                 let mut p = if tag(el) == "image" {
                     n("p")
                 } else {
-                    paragraph(el, &styles, false, &mut out)
+                    paragraph(el, &styles, false, &mut out, &mut partial)
                 };
                 for image in el
                     .descendants()

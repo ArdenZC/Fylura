@@ -22,31 +22,41 @@ pub fn reconcile_pending_operation_journal(db: &Database) -> Result<usize, Strin
         let claim = log.source_claim_path.as_deref().map(Path::new);
         let before_state =
             operation_journal_path_state(before, |path| journal_identity_matches(&log, path));
+        if log.operation_type == "move_to_system_trash" {
+            // The OS target is a display label, never a path we can verify.
+            // A reappearing source cannot disprove an earlier Shell handoff.
+            log.can_undo = false;
+            log.can_restore = false;
+            if log.operation_phase == "target_committed"
+                && before_state == OperationJournalPathState::Missing
+            {
+                log.status = "success".into();
+                log.operation_phase = "completed".into();
+                log.restore_status = "unavailable".into();
+                log.restore_error = Some("Restore from system trash.".into());
+                log.error_message = Some(
+                    "System trash accepted this item before the app stopped; restore it from the OS trash."
+                        .into(),
+                );
+            } else {
+                log.status = "manual_review".into();
+                log.operation_phase = "manual_review".into();
+                log.restore_status = "manual_review".into();
+                log.restore_error =
+                    Some("System trash outcome is uncertain; check the OS trash.".into());
+                log.error_message = log.restore_error.clone();
+            }
+            by_batch.entry(log.batch_id.clone()).or_default().push(log);
+            continue;
+        }
         let after_state =
-            operation_journal_path_state(after, |path| journal_target_identity_matches(&log, path));
+            operation_journal_path_state(after, |path| pending_target_identity_matches(&log, path));
         let (before_state, after_state) = rename_path_states(&log, before_state, after_state);
         let claim_state = claim.map_or(OperationJournalPathState::Missing, |path| {
             operation_journal_path_state(path, |candidate| {
                 journal_identity_matches(&log, candidate)
             })
         });
-        if log.operation_type == "move_to_system_trash"
-            && log.operation_phase == "target_committed"
-            && before_state == OperationJournalPathState::Missing
-        {
-            log.status = "success".to_string();
-            log.operation_phase = "completed".to_string();
-            log.can_undo = false;
-            log.can_restore = false;
-            log.restore_status = "unavailable".to_string();
-            log.restore_error = Some("Restore from system trash.".to_string());
-            log.error_message = Some(
-                "System trash accepted this item before the app stopped; restore it from the OS trash."
-                    .to_string(),
-            );
-            by_batch.entry(log.batch_id.clone()).or_default().push(log);
-            continue;
-        }
         // A copy deliberately leaves the source in place. Never apply the
         // move heuristic (missing source + present target) to such rows.
         if matches!(log.operation_type.as_str(), "copy" | "duplicate")
@@ -109,13 +119,19 @@ pub fn reconcile_pending_operation_journal(db: &Database) -> Result<usize, Strin
                 OperationJournalPathState::Missing,
                 OperationJournalPathState::Matches,
                 OperationJournalPathState::Missing,
-            ) => {
+            ) if is_forward_namespace_move(&log) => {
+                if log.target_platform_file_id.is_none() {
+                    // Only a verified continuation of the prepared physical
+                    // object gets here without a separate target receipt.
+                    // Carry the journaled pair, never a new path observation.
+                    log.target_platform_volume_id
+                        .clone_from(&log.source_platform_volume_id);
+                    log.target_platform_file_id
+                        .clone_from(&log.source_platform_file_id);
+                }
                 log.status = "success".to_string();
                 log.operation_phase = "completed".to_string();
-                log.can_undo = !matches!(
-                    log.operation_type.as_str(),
-                    "move_to_trash" | "move_to_system_trash"
-                );
+                log.can_undo = log.operation_type != "move_to_trash";
                 log.can_restore = log.can_undo;
                 log.error_message =
                     Some("Recovered an interrupted operation journal after restart.".to_string());
@@ -124,7 +140,11 @@ pub fn reconcile_pending_operation_journal(db: &Database) -> Result<usize, Strin
                 OperationJournalPathState::Matches,
                 OperationJournalPathState::Missing,
                 OperationJournalPathState::Missing,
-            ) => {
+            ) if !matches!(
+                log.operation_phase.as_str(),
+                "target_committed" | "source_cleanup_pending" | "completed"
+            ) =>
+            {
                 log.status = "failed".to_string();
                 log.operation_phase = "rolled_back".to_string();
                 log.can_undo = false;
@@ -784,6 +804,34 @@ pub(crate) fn journal_identity_matches(log: &OperationLogDto, path: &Path) -> Re
     capture
         .map(|actual| crate::fs_safety::recovery_identity_matches(&expected, &actual))
         .map_err(|_| ())
+}
+
+fn is_forward_namespace_move(log: &OperationLogDto) -> bool {
+    matches!(
+        log.operation_type.as_str(),
+        "rename" | "move" | "move_rename" | "move_to_trash"
+    )
+}
+
+// Between a namespace rename and its receipt, equal bytes and timestamps
+// cannot identify the target. The only recoverable case without a receipt
+// is the very same physical object recorded before the move. Directory
+// transfers still need the target tree proof and an explicit identity pair.
+fn pending_target_identity_matches(log: &OperationLogDto, path: &Path) -> Result<bool, ()> {
+    if is_forward_namespace_move(log)
+        && physical_pair(&log.target_platform_volume_id, &log.target_platform_file_id).is_none()
+    {
+        if log.target_platform_volume_id.is_some()
+            || log.target_platform_file_id.is_some()
+            || log.target_full_hash.is_some()
+            || physical_pair(&log.source_platform_volume_id, &log.source_platform_file_id).is_none()
+            || is_directory_move_log(log)
+        {
+            return Err(());
+        }
+        return journal_identity_matches(log, path);
+    }
+    journal_target_identity_matches(log, path)
 }
 
 pub(crate) fn journal_target_identity_matches(

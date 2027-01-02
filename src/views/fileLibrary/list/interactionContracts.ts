@@ -31,6 +31,8 @@ interface InteractionProjectionBase<Entry extends PresentationEntry, Collection>
   readonly collection: Collection | null;
   /** Exact logical count when the source has published one; otherwise loaded count. */
   readonly rowCount: number;
+  /** Only an exact count can describe a whole-query action or the full grid. */
+  readonly rowCountIsExact: boolean;
   /** Number of entries that can currently be adapted by entryAt. */
   readonly loadedRowCount: number;
   readonly entryAt: (index: number) => Entry | undefined;

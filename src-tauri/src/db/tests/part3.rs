@@ -379,6 +379,10 @@
             .expect("capture restore identity");
         log.source_size = Some(identity.size);
         log.source_modified_ns = identity.modified_ns.map(|value| value.to_string());
+        log.source_platform_volume_id = identity.platform_volume_id.clone();
+        // The same-volume fixture models a completed rename and its inverse.
+        log.target_platform_file_id = identity.platform_file_id.clone();
+        log.target_platform_volume_id = identity.platform_volume_id.clone();
         log.source_platform_file_id = identity.platform_file_id;
         log.source_quick_hash = identity.quick_hash;
         log.source_full_hash = identity.full_hash;
@@ -559,6 +563,10 @@
         log.new_name = log.name_after.clone();
         log.source_size = Some(identity.size);
         log.source_modified_ns = identity.modified_ns.map(|value| value.to_string());
+        let publication = crate::file_ops::file_identity_fingerprint(&target)
+            .expect("capture published restore source");
+        log.target_platform_file_id = publication.platform_file_id.clone();
+        log.target_platform_volume_id = publication.platform_volume_id.clone();
         log.source_platform_file_id = identity.platform_file_id;
         log.source_platform_volume_id = identity.platform_volume_id;
         log.source_quick_hash = identity.quick_hash;
@@ -1338,6 +1346,10 @@
             .expect("capture atomic restore identity");
         log.source_size = Some(identity.size);
         log.source_modified_ns = identity.modified_ns.map(|value| value.to_string());
+        log.source_platform_volume_id = identity.platform_volume_id.clone();
+        // The same-volume fixture models a completed rename and its inverse.
+        log.target_platform_file_id = identity.platform_file_id.clone();
+        log.target_platform_volume_id = identity.platform_volume_id.clone();
         log.source_platform_file_id = identity.platform_file_id;
         log.source_quick_hash = identity.quick_hash;
         log.source_full_hash = identity.full_hash;
@@ -1361,7 +1373,9 @@
         log.restore_status = "restored".to_string();
         log.restore_phase = "completed".to_string();
         log.restored_at = Some("1900000000123".to_string());
-        assert!(db.finalize_successful_operation_restore(&log).is_err());
+        let error = db.finalize_successful_operation_restore(&log)
+            .expect_err("journal trigger must roll back the index transaction");
+        assert!(error.to_string().contains("injected restore final journal failure"), "{error}");
 
         let conn = Connection::open(db.path()).expect("open rollback database");
         let indexed_count: i64 = conn
@@ -1403,6 +1417,9 @@
         log.new_name = log.name_after.clone();
         log.source_size = Some(identity.size);
         log.source_modified_ns = identity.modified_ns.map(|value| value.to_string());
+        // The same-volume fixture models a completed rename and its inverse.
+        log.target_platform_file_id = identity.platform_file_id.clone();
+        log.target_platform_volume_id = identity.platform_volume_id.clone();
         log.source_platform_file_id = identity.platform_file_id.clone();
         log.source_platform_volume_id = identity.platform_volume_id.clone();
         log.source_quick_hash = identity.quick_hash.clone();
@@ -1718,6 +1735,10 @@
         log.source_modified_ns = operation_identity
             .modified_ns
             .map(|value| value.to_string());
+        let publication = crate::file_ops::file_identity_fingerprint(&target)
+            .expect("capture published restore source");
+        log.target_platform_file_id = publication.platform_file_id.clone();
+        log.target_platform_volume_id = publication.platform_volume_id.clone();
         log.source_platform_file_id = operation_identity.platform_file_id.clone();
         log.source_platform_volume_id = operation_identity.platform_volume_id.clone();
         log.source_quick_hash = operation_identity.quick_hash.clone();
@@ -1838,6 +1859,9 @@
         log.new_name = log.name_after.clone();
         log.source_size = Some(identity.size);
         log.source_modified_ns = identity.modified_ns.map(|value| value.to_string());
+        // The same-volume fixture models a completed rename and its inverse.
+        log.target_platform_file_id = identity.platform_file_id.clone();
+        log.target_platform_volume_id = identity.platform_volume_id.clone();
         log.source_platform_file_id = identity.platform_file_id.clone();
         log.source_platform_volume_id = identity.platform_volume_id.clone();
         log.source_quick_hash = identity.quick_hash.clone();
@@ -1891,9 +1915,9 @@
         let restore_db = db.clone();
         let restore =
             std::thread::spawn(move || restore_db.finalize_successful_operation_restore(&log));
-        busy_seen_rx
-            .recv()
-            .expect("observe SQLITE_BUSY in the handler");
+        // Validation can reject a stale proof before attempting a write. A
+        // bounded wait lets that failure reach the test instead of hanging CI.
+        let busy_seen = busy_seen_rx.recv_timeout(std::time::Duration::from_secs(30));
         release_writer_tx
             .send(())
             .expect("release writer lock holder");
@@ -1912,6 +1936,7 @@
             .get_or_init(|| std::sync::Mutex::new(None))
             .lock()
             .expect("clear restore busy handler") = None;
+        busy_seen.expect("observe SQLITE_BUSY in the handler");
         assert_eq!(busy_attempts.load(std::sync::atomic::Ordering::SeqCst), 1);
 
         let conn = Connection::open(db.path()).expect("inspect busy retry result");
@@ -1955,6 +1980,10 @@
                 .expect("capture matrix restore identity");
             log.source_size = Some(identity.size);
             log.source_modified_ns = identity.modified_ns.map(|value| value.to_string());
+            log.source_platform_volume_id = identity.platform_volume_id.clone();
+            // The same-volume fixture models a completed rename and its inverse.
+            log.target_platform_file_id = identity.platform_file_id.clone();
+            log.target_platform_volume_id = identity.platform_volume_id.clone();
             log.source_platform_file_id = identity.platform_file_id;
             log.source_quick_hash = identity.quick_hash;
             log.source_full_hash = identity.full_hash;

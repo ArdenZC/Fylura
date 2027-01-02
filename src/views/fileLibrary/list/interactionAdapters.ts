@@ -71,6 +71,7 @@ export function createLibraryInteractionProjection(
     source: "library",
     collection: source.collection,
     rowCount,
+    rowCountIsExact: source.totalCount !== null && source.totalCount === rowCount,
     loadedRowCount: source.files.length,
     entryAt: (index) => libraryPresentationEntryAt(source.files, index),
     focusedIndex,
@@ -120,6 +121,8 @@ export function createBrowseInteractionProjection(
     source: "browse",
     collection: source.collection,
     rowCount,
+    rowCountIsExact: !source.hasMore && source.collection?.provenance.completion === "complete"
+      && source.collection.provenance.knownCount === rowCount,
     loadedRowCount: source.entries.length,
     entryAt: (index) => source.entries[index],
     focusedIndex,

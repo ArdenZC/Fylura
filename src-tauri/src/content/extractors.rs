@@ -642,12 +642,35 @@ fn parse_pdf_text_stream(
                 let mut escaped = false;
                 let mut literal = Vec::new();
                 while index < stream.len() && depth > 0 {
-                    if index.is_multiple_of(PDF_SCAN_CHECK_BYTES) {
+                    if index >= next_check {
                         pdf_budget_check(index, stream.len(), deadline, cancel)?;
+                        next_check = index + PDF_SCAN_CHECK_BYTES;
                     }
                     let character = stream[index];
                     if escaped {
+                        escaped = false;
                         let decoded = match character {
+                            // Escaped line endings are continuations, not glyphs.
+                            b'\r' | b'\n' => {
+                                if character == b'\r' && stream.get(index + 1) == Some(&b'\n') {
+                                    index += 1;
+                                }
+                                index += 1;
+                                continue;
+                            }
+                            // PDF octal escapes consume up to three digits and
+                            // keep the low byte, even when it is a delimiter.
+                            b'0'..=b'7' => {
+                                let mut byte = character - b'0';
+                                for _ in 0..2 {
+                                    let Some(&digit @ b'0'..=b'7') = stream.get(index + 1) else {
+                                        break;
+                                    };
+                                    byte = (byte << 3) | (digit - b'0');
+                                    index += 1;
+                                }
+                                byte
+                            }
                             b'n' => b'\n',
                             b'r' => b'\r',
                             b't' => b'\t',
@@ -661,7 +684,6 @@ fn parse_pdf_text_stream(
                             ));
                         }
                         literal.push(decoded);
-                        escaped = false;
                     } else if character == b'\\' {
                         escaped = true;
                     } else if character == b'(' {
@@ -695,7 +717,7 @@ fn parse_pdf_text_stream(
                 if depth != 0 {
                     return Err(PdfStop::Invalid);
                 }
-                if state.visible(&stream[index..]) {
+                if state.visible(&stream[index..])? {
                     state.show(page, maps, &literal)?;
                     accumulator.push_mapped_bytes(&literal, state.map(maps, &empty));
                 }
@@ -734,7 +756,7 @@ fn parse_pdf_text_stream(
                     decoded.push(first << 4);
                 }
                 index += 1; // Skip the closing angle bracket before reading the operator.
-                if state.visible(&stream[index..]) {
+                if state.visible(&stream[index..])? {
                     state.show(page, maps, &decoded)?;
                     accumulator.push_mapped_bytes(&decoded, state.map(maps, &empty));
                 }

@@ -82,6 +82,9 @@ export function LibraryMode() {
   const filterButtonRef = useRef<HTMLButtonElement | null>(null);
 
   const remainingCount = source.totalCount === null ? 0 : Math.max(0, source.totalCount - source.files.length);
+  const loadMoreLabel = (pageSize: number) => source.totalCount === null
+    ? t("browseLoadMore")
+    : t("loadMoreFiles").replace("{count}", String(pageSize));
   const activeFilterCount = countActiveFilters(source.querySpec.filters);
   const scopeText = libraryScopeLabel(source.scope, t("allIndexedFiles"), t("noFolderSelected"));
   const isNoIndexState = !source.stats.lastScannedAt
@@ -125,14 +128,11 @@ export function LibraryMode() {
       target.focus();
       if (document.activeElement === target) return;
     }
-    query('[data-library-source-owner="query-v2"] [role="listbox"]')?.focus();
+    query('[data-library-source-owner="query-v2"] :is([role="listbox"], [role="grid"])')?.focus();
   }, [query]);
   const {
-    contextMenu,
-    contextClosing,
-    closeContextMenu,
-    openFocusedContextMenu,
-    handleRowContextMenu
+    contextMenu, contextClosing, closeContextMenu,
+    openFocusedContextMenu, handleRowContextMenu
   } = useLibraryContextMenu({ source, restoreFocus: restoreLibraryFocus });
   const content = useLibraryContent({ source, t, onError, restoreFocus: restoreLibraryFocus });
   const { isContentOpenPending } = content;
@@ -312,7 +312,7 @@ export function LibraryMode() {
       primaryAction: <button className={buttonPrimary} onClick={() => setView("scanner")}><Layers size={16} />{t("libraryGoToOverview")}</button>,
       secondaryAction: <button className={buttonSecondary} onClick={() => source.setScope({ kind: "all" })}>{t("viewAllIndexedFiles")}</button>
     };
-    if (source.totalCount !== null && source.totalCount > 0) return null;
+    if (source.files.length > 0 || (source.totalCount !== null && source.totalCount > 0)) return null;
     if (source.librarySearch.trim()) return { tone: "neutral" as const, title: t("libraryNoSearchTitle"), description: t("libraryNoSearchDesc") };
     if (activeFilterCount) return { tone: "neutral" as const, title: t("libraryNoFilterTitle"), description: t("libraryNoFilterDesc") };
     return { tone: "neutral" as const, title: t("libraryNoScopeFilesTitle"), description: t("libraryNoScopeFilesDesc"), secondaryAction: <button className={buttonSecondary} onClick={() => source.setScope({ kind: "all" })}>{t("viewAllIndexedFiles")}</button> };
@@ -397,7 +397,7 @@ export function LibraryMode() {
           controller={controller.workspace}
           ariaLabel={t("fileLibrary")}
           emptyLabel={t("libraryNoSearchTitle")}
-          loadMoreLabel={t("loadMoreFiles").replace("{count}", String(Math.min(FILE_LIBRARY_V2_PAGE_SIZE, remainingCount)))}
+          loadMoreLabel={loadMoreLabel(Math.min(FILE_LIBRARY_V2_PAGE_SIZE, remainingCount))}
           loadingMoreLabel={t("libraryLoadingMore")}
           onPreview={handleLibraryPreviewKey}
           onActivate={(entry, trigger) => {
@@ -414,7 +414,7 @@ export function LibraryMode() {
           t={t}
           ariaLabel={t("fileLibrary")}
           emptyLabel={t("libraryNoSearchTitle")}
-          loadMoreLabel={t("loadMoreFiles").replace("{count}", String(Math.min(FILE_LIBRARY_V2_PAGE_SIZE, remainingCount)))}
+          loadMoreLabel={loadMoreLabel(Math.min(FILE_LIBRARY_V2_PAGE_SIZE, remainingCount))}
           loadingMoreLabel={t("libraryLoadingMore")}
           loadedAllLabel={t("libraryLoadedAll")}
           onPreview={handleLibraryPreviewKey}

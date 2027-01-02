@@ -229,6 +229,89 @@ fn m1_r4_manual_rename_conflict_and_changed_name_cannot_reuse_consent() {
 }
 
 #[test]
+fn interrupted_rename_requires_physical_continuity_before_enabling_restore() {
+    for substitute in [true, false] {
+        let mut f = Fixture::new();
+        let preview =
+            f.db.get_manual_rename_operation_preview(&f.id, "next.txt")
+                .unwrap();
+        let request = resolve_execute_selections(&f.db, f.selection(&preview)).unwrap();
+        persist_pending_operation_journal(&f.db, &request, "rename-reopen", "1").unwrap();
+        let target = Path::new(&preview.target_path);
+        fs::rename(&f.source, target).unwrap();
+        let original = f.root.join("retained.txt");
+        if substitute {
+            // Preserve the old object so the filesystem cannot reuse its ID.
+            let modified = fs::metadata(target).unwrap().modified().unwrap();
+            fs::rename(target, &original).unwrap();
+            fs::copy(&original, target).unwrap();
+            fs::OpenOptions::new()
+                .write(true)
+                .open(target)
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
+            assert_ne!(
+                file_namespace_fingerprint(target).unwrap().platform_file_id,
+                file_namespace_fingerprint(&original)
+                    .unwrap()
+                    .platform_file_id
+            );
+        }
+        drop(f.db);
+        f.db = Database::open(f.root.join("fixture.sqlite3")).unwrap();
+        assert_eq!(reconcile_pending_operation_journal(&f.db).unwrap(), 1);
+        assert_eq!(reconcile_pending_operation_journal(&f.db).unwrap(), 0);
+        let log = f.db.get_operation_logs(Some(1)).unwrap().remove(0);
+        assert_eq!(fs::read(target).unwrap(), b"owned fixture");
+        if substitute {
+            assert_eq!(log.status, "manual_review");
+            assert!(!log.can_restore && !log.can_undo);
+            assert!(log.target_platform_file_id.is_none());
+            assert_eq!(fs::read(&original).unwrap(), b"owned fixture");
+        } else {
+            assert_eq!(log.status, "success");
+            assert!(log.can_restore && log.can_undo);
+            assert!(log.source_platform_file_id.is_some());
+            assert_eq!(log.target_platform_file_id, log.source_platform_file_id);
+            assert_eq!(log.target_platform_volume_id, log.source_platform_volume_id);
+            let result =
+                restore_moves_with_persistence(&f.db, RestoreMovesRequest { logs: vec![log] })
+                    .unwrap();
+            assert_eq!(result.restored, 1);
+            assert_eq!(fs::read(&f.source).unwrap(), b"owned fixture");
+        }
+        f.finish();
+    }
+}
+
+#[test]
+fn interrupted_rename_completion_write_never_reports_rollback() {
+    let f = Fixture::new();
+    let preview =
+        f.db.get_manual_rename_operation_preview(&f.id, "next.txt")
+            .unwrap();
+    let request = resolve_execute_selections(&f.db, f.selection(&preview)).unwrap();
+    rusqlite::Connection::open(f.root.join("fixture.sqlite3")).unwrap().execute_batch(
+        "CREATE TRIGGER reject_completed_phase BEFORE UPDATE OF operation_phase ON operation_logs
+         WHEN NEW.status='pending' AND NEW.operation_phase='completed'
+         BEGIN SELECT RAISE(ABORT, 'injected completed persistence failure'); END;"
+    ).unwrap();
+    let result = execute_moves_with_persistence(&f.db, request).unwrap();
+    assert_eq!(result.logs[0].status, "manual_review");
+    assert_eq!(fs::read(&preview.target_path).unwrap(), b"owned fixture");
+    assert!(!f.source.exists());
+    let log = f.db.get_operation_logs(Some(1)).unwrap().remove(0);
+    assert_eq!(log.operation_phase, "target_committed");
+    assert_eq!(log.status, "manual_review");
+    assert!(!log.can_restore && !log.can_undo);
+    assert!(log.target_platform_file_id.is_some());
+    assert_eq!(log.target_platform_file_id, log.source_platform_file_id);
+    assert_eq!(reconcile_pending_operation_journal(&f.db).unwrap(), 0);
+    f.finish();
+}
+
+#[test]
 fn m1_r4_manual_rename_replacement_with_same_size_and_mtime_is_stale() {
     let fixture = Fixture::new();
     let preview = fixture

@@ -70,17 +70,21 @@ impl MftPathResolver {
             if cancel.load(Ordering::Acquire) {
                 return Err(GlobalIndexError::Paused);
             }
-            if record.name.is_empty() {
-                continue;
-            }
             let is_directory = record.attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
-            let is_root_directory = is_directory
-                && (is_ntfs_root_reference(&record.file_reference)
-                    || record.name == "."
-                    || record.parent_reference == record.file_reference);
+            // Only NTFS record 5 can anchor a drive. A self-parenting row
+            // elsewhere must not release its deferred children at the root.
+            let is_root_directory =
+                self.ntfs && is_directory && is_ntfs_root_reference(&record.file_reference);
+            if !is_root_directory
+                && (record.file_reference == record.parent_reference
+                    || matches!(record.name.as_str(), "" | "." | "..")
+                    || record.name.contains(['/', '\\', '\0']))
+            {
+                return Err(mft_integrity_error("invalid MFT child or parent binding"));
+            }
             let path = if is_root_directory {
                 Some(self.root.clone())
-            } else if is_ntfs_root_reference(&record.parent_reference) {
+            } else if self.ntfs && is_ntfs_root_reference(&record.parent_reference) {
                 Some(join_windows_path(&self.root, &record.name))
             } else {
                 self.directory_paths
@@ -158,6 +162,47 @@ mod tests {
             attributes: FILE_ATTRIBUTE_DIRECTORY,
         }
     }
+    #[test]
+    fn malformed_directory_cannot_seed_a_second_volume_root() {
+        for (parent, name) in [
+            ("000100000000001a", "loop"),
+            ("0001000000000005", "."),
+            ("0001000000000005", ""),
+            ("0001000000000005", ".."),
+            ("0001000000000005", "a\\b"),
+        ] {
+            let mut paths = MftPathResolver::new("C:\\", true);
+            let mut record = entry(parent, name);
+            record.file_reference = "000100000000001a".into();
+            assert!(paths
+                .push(entry(&record.file_reference, "child"))
+                .is_empty());
+            let mut emitted = Vec::new();
+            let result = paths.resolve(record, &AtomicBool::new(false), |_, path| {
+                emitted.push(path);
+                Ok(())
+            });
+            assert!(
+                matches!(result, Err(GlobalIndexError::RebuildRequired(_))),
+                "{name:?} {emitted:?}"
+            );
+            assert!(emitted.is_empty());
+            assert_eq!(paths.pending_records, 1);
+        }
+    }
+
+    #[test]
+    fn only_the_real_root_record_can_be_self_parented() {
+        let mut paths = MftPathResolver::new("C:\\", true);
+        let mut root = entry("0001000000000005", ".");
+        root.file_reference.clone_from(&root.parent_reference);
+        assert_eq!(paths.push(root)[0].1, "C:\\");
+        assert_eq!(
+            paths.push(entry("0001000000000005", "data"))[0].1,
+            "C:\\data"
+        );
+    }
+
     #[test]
     fn conflicting_directory_spellings_cannot_redirect_subsequent_children() {
         let mut paths = MftPathResolver::new("C:\\", true);

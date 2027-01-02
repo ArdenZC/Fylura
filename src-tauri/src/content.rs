@@ -96,7 +96,7 @@ const EXTRACTOR_VERSION: &str = "content-extractor-v1";
 const DOCX_VERSION: &str = "content-docx-visible-runs-v2";
 const XLSX_VERSION: &str = "content-xlsx-visible-values-v4";
 const PPTX_VERSION: &str = "content-pptx-visible-slides-v3";
-const PDF_VERSION: &str = "content-pdf-visible-advances-v4";
+const PDF_VERSION: &str = "content-pdf-visible-operands-v5";
 
 fn extractor_version(family: &str) -> &'static str {
     match family {
@@ -7668,13 +7668,18 @@ mod tests {
 
     #[test]
     fn legacy_pdf_recovery_scrubs_fts_and_rebuilds_only_with_consent() {
-        check_unreferenced_recovery(
-            "pdf",
-            "pdf_text",
+        for legacy in [
             "content-pdf-xref-pages-v3",
-            PDF_VERSION,
-            include_bytes!("../tests/fixtures/content-s07/sample.pdf"),
-        );
+            "content-pdf-visible-advances-v4",
+        ] {
+            check_unreferenced_recovery(
+                "pdf",
+                "pdf_text",
+                legacy,
+                PDF_VERSION,
+                include_bytes!("../tests/fixtures/content-s07/sample.pdf"),
+            );
+        }
     }
 
     fn check_unreferenced_recovery(

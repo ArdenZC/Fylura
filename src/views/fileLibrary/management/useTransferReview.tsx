@@ -3,10 +3,11 @@ import { File, AlertTriangle } from "lucide-react";
 import { fileManagementApi as api, type PersistentBasketEntry, type TransferAction, type TransferPreview, type TransferTicket } from "../../../api/fileManagementApi";
 import type { OperationLog } from "../../../types/domain";
 import { useOperationQueueStore } from "../../../store/useOperationQueueStore";
+import { libraryPathFromJournal } from "../../../store/operationQueue/renameSelectionRefresh";
 import { groupOperationLogs } from "../../history/historyModel";
 import { buttonPrimary, buttonSecondary } from "../../../utils/tw";
 import { observeTransfer } from "./operationTiming";
-import { displayPathWithoutNamespace, localizedStableError, normalizePathLike, readableError } from "../../../utils/viewHelpers";
+import { displayPathWithoutNamespace, localizedStableError, readableError } from "../../../utils/viewHelpers";
 import { ModalPortal } from "../../../components/modal/ModalPortal";
 import { playExitGhost } from "../../../utils/motion";
 import { TRANSFER_BATCH_SIZE, transferDestinationContextKey, transferSourceContextKey, useFileManagementStore, type ManagementSurface, type ManagementTransferIntent } from "./fileManagementStore";
@@ -421,11 +422,12 @@ export function useTransferReview(ctx: ManagementPane) {
       acceptedPlan.rows.filter((row) => row.skipped).forEach((row) => { statuses[row.ticketId] = t("fmSkipped"); });
       const ticketLogs = rows.map((row) => {
         const ticket = intent.tickets.find((item) => item.id === row.ticketId);
-        const root = ticket ? normalizePathLike(ticket.path) : "";
+        // Preserve exact spelling even on case-sensitive Windows directories.
+        const root = ticket ? libraryPathFromJournal(ticket.path) : "";
         const belongs = (path?: string) => {
           if (!root || !path) return false;
-          const candidate = normalizePathLike(path);
-          return candidate === root || candidate.startsWith(`${root}/`);
+          const candidate = libraryPathFromJournal(path);
+          return candidate === root || (ticket?.isDirectory && candidate.startsWith(root.endsWith("/") ? root : root + "/"));
         };
         const logs = result.logs.filter((log) => belongs(log.source_path) || belongs(log.path_before));
         const allSucceeded = logs.length > 0 && logs.every((log) => log.status === "success");

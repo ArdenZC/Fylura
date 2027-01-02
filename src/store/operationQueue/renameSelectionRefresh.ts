@@ -1,10 +1,11 @@
 import { tauriApi } from "../../api/tauriApi";
+import { isPosixAbsolutePath } from "../../utils/viewHelpers";
 import { explicitSingleSelectionId, useFileLibraryInspectorStore, useFileLibrarySelectionStore } from "../useFileLibraryV2Store";
 
 /** Match journal Win32 extended paths to the existing library path-ID format.
  * This is UI projection only, never filesystem execution authority. */
 export function libraryPathFromJournal(path: string): string {
-  if (!/^(?:[a-z]:[\\/]|[\\/]{2})/i.test(path)) return path;
+  if (isPosixAbsolutePath(path) || !/^(?:[a-z]:[\\/]|[\\/]{2})/i.test(path)) return path;
   const normalized = path.replace(/\\/g, "/");
   if (/^\/\/\?\/UNC\//i.test(normalized)) return `//${normalized.slice(8)}`;
   if (/^\/\/\?\/[a-z]:\//i.test(normalized)) return normalized.slice(4);

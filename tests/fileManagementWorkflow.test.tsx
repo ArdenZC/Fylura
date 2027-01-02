@@ -756,6 +756,31 @@ describe("File Library manual management workflow", () => {
     expect(button(t("fmHistory"))).toBeTruthy();
     expect([...document.querySelectorAll("button")].some((item) => item.textContent?.trim() === t("fmRetrySafe"))).toBe(false);
   });
+  it.each([
+    ["C:/Source/One.txt", "C:/Source/one.txt"],
+    ["/data/a\\b/one.txt", "/data/a/b/one.txt"]
+  ])("attributes Move outcomes to the exact source ticket for %s", async (first, second) => {
+    const pair = tickets.map((ticket, i) => {
+      const path = i ? second : first;
+      return { ...ticket, name: path.slice(path.lastIndexOf("/") + 1), path };
+    });
+    const preview = plan();
+    preview.rows.forEach((row, i) => {
+      row.preview!.source_path = pair[i]!.path;
+      row.preview!.old_name = pair[i]!.name;
+      row.preview!.operation_type = "move";
+    });
+    const logs = result(["success", "failed"]).map((log, i) => ({
+      ...log, source_path: pair[i]!.path, path_before: pair[i]!.path, old_name: pair[i]!.name, name_before: pair[i]!.name
+    }));
+    useFileManagementStore.setState({ clipboard: { action: "move", tickets: pair } });
+    vi.mocked(api.previewTransfer).mockResolvedValueOnce(preview);
+    vi.mocked(api.executeTransfer).mockResolvedValueOnce({ batch_id: "batch", logs });
+    await render(); await click(t("fmPaste"));
+    expect(useFileManagementStore.getState().clipboard?.tickets).toEqual([pair[1]]);
+    expect(useFileManagementStore.getState().statuses.one).toBe(t("fmSucceeded"));
+    expect(useFileManagementStore.getState().statuses.two).toContain("source_locked");
+  });
   it("keeps a folder partially moved with skipped children out of the failed state", async () => {
     const logs = result(["success", "skipped"]).map((item) => ({
       ...item, source_path: `${folderTicket.path}/${item.old_name}`, path_before: `${folderTicket.path}/${item.old_name}`

@@ -74,6 +74,16 @@ describe("background indexer lifecycle", () => {
     expect(useBackgroundIndexerStore.getState().completedRoots).toEqual([root]);
   });
 
+  it("queues distinct POSIX spellings once each, including the filesystem root", async () => {
+    const roots = ["/", "/data/a\\b", "/data/a/b"];
+    runtimeMocks.startManagedScan.mockImplementation(({ roots: [root] }) =>
+      Promise.resolve(managedStart("completed", root)));
+    useBackgroundIndexerStore.getState().enqueueRoots([...roots, "/data/a\\b/"]);
+    await vi.waitFor(() => expect(useBackgroundIndexerStore.getState().currentRoot).toBeNull());
+    expect(runtimeMocks.startManagedScan.mock.calls.map(([request]) => request.roots[0])).toEqual(roots);
+    expect(useBackgroundIndexerStore.getState().completedRoots).toEqual([...roots].reverse());
+  });
+
   it("ignores a stale scan completion after cancellation", async () => {
     const start = deferred<ReturnType<typeof managedStart>>();
     runtimeMocks.startManagedScan.mockReturnValue(start.promise);

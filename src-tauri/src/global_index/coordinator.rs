@@ -876,6 +876,23 @@ impl<'a> DatabaseIndexSink<'a> {
         }
     }
 
+    fn forget_local_operation(
+        &mut self,
+        owner: &SourceOperationOwner,
+    ) -> Option<SourceWriteTimings> {
+        let volume_id = &owner.volume_id;
+        self.owners.remove(volume_id);
+        self.operation_context.remove(volume_id);
+        self.deferred_initial_sources.remove(volume_id);
+        self.initial_fts_bulk_sources.remove(volume_id);
+        self.fallback_initial_sources.remove(volume_id);
+        self.db
+            .filename_search
+            .clear_transient_catalog(volume_id, &owner.operation_id);
+        self.db.forget_local_global_index_operation(owner);
+        self.write_timings.remove(volume_id)
+    }
+
     fn only_owner(&self) -> Result<&SourceOperationOwner, GlobalIndexError> {
         if self.owners.len() != 1 {
             return Err(GlobalIndexError::ServiceProtocol(
@@ -1305,16 +1322,7 @@ impl GlobalIndexSink for DatabaseIndexSink<'_> {
     fn mark_source_operation_unknown(&mut self, volume_id: &str) -> Result<(), GlobalIndexError> {
         if let Some(owner) = self.owners.get(volume_id).cloned() {
             let _ = self.db.mark_global_index_operation_unknown(&owner)?;
-            self.db
-                .filename_search
-                .clear_transient_catalog(volume_id, &owner.operation_id);
-            self.owners.remove(volume_id);
-            self.operation_context.remove(volume_id);
-            self.deferred_initial_sources.remove(volume_id);
-            self.initial_fts_bulk_sources.remove(volume_id);
-            self.fallback_initial_sources.remove(volume_id);
-            self.write_timings.remove(volume_id);
-            self.db.forget_local_global_index_operation(&owner);
+            self.forget_local_operation(&owner);
         }
         Ok(())
     }
@@ -1338,10 +1346,22 @@ impl GlobalIndexSink for DatabaseIndexSink<'_> {
         // stopped, including a successfully collected but partial Spotlight
         // result set (whose source status still tells the UI it is incomplete).
         if self.initial_fts_bulk_sources.contains(volume_id) {
-            let timing = self
+            let timing = match self
                 .db
                 .finish_initial_global_source_fts_bulk_build_owned_timed(&owner)
-                .map_err(Self::map_owned_write_error)?;
+            {
+                Ok(timing) => timing,
+                Err(error) => {
+                    // A disable or new revision can fence the producer before
+                    // the terminal CAS. Only retire this sink's local state.
+                    // The pending FTS cursor belongs to durable recovery.
+                    if matches!(&error, DbError::Validation(reason) if reason == "global_index_operation_owner_lost")
+                    {
+                        self.forget_local_operation(&owner);
+                    }
+                    return Err(Self::map_owned_write_error(error));
+                }
+            };
             self.write_timings
                 .entry(volume_id.to_owned())
                 .or_default()
@@ -1356,16 +1376,7 @@ impl GlobalIndexSink for DatabaseIndexSink<'_> {
             &|| self.cancellation.is_cancelled(),
         )?;
         let finalize_us = finalize_started.elapsed().as_micros();
-        self.owners.remove(volume_id);
-        self.operation_context.remove(volume_id);
-        self.deferred_initial_sources.remove(volume_id);
-        self.initial_fts_bulk_sources.remove(volume_id);
-        self.fallback_initial_sources.remove(volume_id);
-        self.db
-            .filename_search
-            .clear_transient_catalog(volume_id, &owner.operation_id);
-        self.db.forget_local_global_index_operation(&owner);
-        if let Some(timings) = self.write_timings.remove(volume_id) {
+        if let Some(timings) = self.forget_local_operation(&owner) {
             if timings.batches > 0 {
                 log::info!(
                     target: "global_index::repository",

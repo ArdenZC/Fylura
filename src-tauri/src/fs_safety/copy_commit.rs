@@ -143,7 +143,7 @@ pub(crate) fn publish_image_copy(
     cancel: Option<&AtomicBool>,
     source_current: impl FnOnce() -> bool,
 ) -> Result<(), AtomicMoveError> {
-    let mut stage = StagingFile::create(parent, name)?;
+    let mut stage = StagingFile::protected(parent, name)?;
     stage.verified_identity = Some(super::image_copy::write_verified_png(
         &mut stage.handle,
         &stage.path,
@@ -168,6 +168,9 @@ pub(crate) fn publish_image_copy(
 }
 
 impl<'a> StagingFile<'a> {
+    // Fault-injection tests need a movable staging handle. Production files
+    // deny both writes and renames from creation through verification.
+    #[cfg(test)]
     fn create(
         parent: &'a VerifiedDirectory,
         target_name: &std::ffi::OsStr,
@@ -1053,7 +1056,7 @@ fn copy_directory_claim(
         progress.reset("publishing", None, None, &mut observer)?;
         let published = crate::file_ops::measure_native_qa_copy_phase("commit_publish", || {
             publish_staged_directory(
-                &staging.path,
+                &staging,
                 &target_parent,
                 target_name,
                 &staged_identity,
@@ -1278,7 +1281,7 @@ fn copy_directory_source_preserving_path(
     progress.reset("publishing", None, None, &mut observer)?;
     let published = crate::file_ops::measure_native_qa_copy_phase("commit_publish", || {
         publish_staged_directory(
-            &staging.path,
+            &staging,
             &target_parent,
             target_name,
             &staged_identity,
@@ -1645,33 +1648,26 @@ impl StagingDirectory {
         parent.ensure_unchanged().map_err(map_directory_error)?;
         for _ in 0..4 {
             let name = OsString::from(format!(".fylura-stage-{}", uuid::Uuid::new_v4()));
-            let path = parent.path().join(name);
-            match fs::create_dir(&path) {
-                Ok(()) => {
-                    let verified = match VerifiedDirectory::open_existing(&path) {
-                        Ok(verified) => verified,
-                        Err(error) => {
-                            let _ = remove_owned_staging_tree(&path, None, true);
-                            return Err(map_directory_error(error));
-                        }
-                    };
-                    if let Err(error) = parent.ensure_unchanged() {
-                        let _ = remove_owned_staging_tree(
-                            &path,
-                            Some((&verified.identity().volume_id, &verified.identity().file_id)),
-                            true,
-                        );
-                        return Err(map_directory_error(error));
-                    }
-                    return Ok(Self {
-                        path,
+            // The creating handle owns the identity. Reopening the name alone
+            // must never confer cleanup or publication rights on a replacement.
+            match parent.create_child_directory(&name) {
+                Ok(verified) => {
+                    let stage = Self {
+                        path: verified.path().to_owned(),
                         root_volume_id: verified.identity().volume_id.clone(),
                         root_file_id: verified.identity().file_id.clone(),
                         published: false,
-                    });
+                    };
+                    parent.ensure_unchanged().map_err(map_directory_error)?;
+                    verified.ensure_unchanged().map_err(map_directory_error)?;
+                    return Ok(stage);
                 }
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(AtomicMoveError::Io(error)),
+                Err(super::PathGuardError::Io(error))
+                    if error.kind() == io::ErrorKind::AlreadyExists =>
+                {
+                    continue
+                }
+                Err(error) => return Err(map_directory_error(error)),
             }
         }
         Err(AtomicMoveError::Io(io::Error::new(
@@ -1688,7 +1684,6 @@ impl Drop for StagingDirectory {
             let _ = remove_owned_staging_tree(
                 &self.path,
                 Some((&self.root_volume_id, &self.root_file_id)),
-                true,
             );
         }
     }
@@ -2528,19 +2523,29 @@ fn ensure_windows_no_named_streams(path: &std::path::Path) -> Result<(), AtomicM
 
 #[cfg(windows)]
 fn publish_staged_directory(
-    stage_path: &std::path::Path,
+    stage: &StagingDirectory,
     target_parent: &VerifiedDirectory,
     target_name: &std::ffi::OsStr,
     expected: &identity::ExpectedFileIdentity,
     cancel: Option<&AtomicBool>,
 ) -> Result<identity::ExpectedFileIdentity, AtomicMoveError> {
     use super::source_claim::ClaimedEntryKind;
+    let stage_path = &stage.path;
+    if expected.platform_volume_id.as_deref() != Some(stage.root_volume_id.as_str())
+        || expected.platform_file_id.as_deref() != Some(stage.root_file_id.as_str())
+    {
+        return Err(AtomicMoveError::StagingIdentityChanged);
+    }
     let source_parent_path = stage_path.parent().ok_or(AtomicMoveError::UnsafePath)?;
     let source_parent =
         VerifiedDirectory::open_existing(source_parent_path).map_err(map_directory_error)?;
     let handle = super::source_claim::open_source_handle(stage_path, ClaimedEntryKind::Directory)
         .map_err(map_claim_error)?
         .ok_or(AtomicMoveError::UnsafePath)?;
+    let opened = windows_handle_directory_identity(&handle)?;
+    if opened.volume_id != stage.root_volume_id || opened.file_id != stage.root_file_id {
+        return Err(AtomicMoveError::StagingIdentityChanged);
+    }
     let before = if expected.full_hash.is_some() || expected.sample_hash.is_some() {
         identity::capture_identity_from_handle(&handle, stage_path, cancel)
             .map_err(map_identity_error)?
@@ -2605,30 +2610,27 @@ fn publish_identity_matches(
 fn remove_owned_staging_tree(
     path: &std::path::Path,
     expected_root: Option<(&str, &str)>,
-    root: bool,
 ) -> io::Result<()> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
     };
-    if root {
-        if let Some((volume_id, file_id)) = expected_root {
-            let identity = identity::capture_namespace_identity_only(path, None)
-                .map_err(|error| io::Error::other(error.to_string()))?;
-            if identity.platform_volume_id.as_deref() != Some(volume_id)
-                || identity.platform_file_id.as_deref() != Some(file_id)
-            {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "staging root identity changed",
-                ));
-            }
+    if let Some((volume_id, file_id)) = expected_root {
+        let identity = identity::capture_namespace_identity_only(path, None)
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        if identity.platform_volume_id.as_deref() != Some(volume_id)
+            || identity.platform_file_id.as_deref() != Some(file_id)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "staging root identity changed",
+            ));
         }
     }
     if metadata.is_dir() && !metadata_is_reparse_point(&metadata) {
         for entry in fs::read_dir(path)? {
-            remove_owned_staging_tree(&entry?.path(), None, false)?;
+            remove_owned_staging_tree(&entry?.path(), None)?;
         }
         clear_staging_readonly(path, &metadata)?;
         fs::remove_dir(path)
@@ -2777,7 +2779,7 @@ fn unique_staging_name(_target_name: &std::ffi::OsStr) -> OsString {
     OsString::from(format!(".fylura-stage-{}", uuid::Uuid::new_v4()))
 }
 
-#[cfg(windows)]
+#[cfg(all(test, windows))]
 fn create_staging_handle(parent: &VerifiedDirectory, name: &std::ffi::OsStr) -> io::Result<File> {
     staging_handle(parent, name, false, false)
 }
@@ -3605,6 +3607,137 @@ mod tests {
                 .to_string_lossy()
                 .starts_with(".fylura-stage-")));
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn ordinary_file_copy_rejects_rebound_stage_writer_before_verification() {
+        let root = fixture("file-stage-writer");
+        let source = root.join("source");
+        let destination = root.join("destination");
+        fs::create_dir(&destination).unwrap();
+        fs::write(&source, b"original").unwrap();
+        let parent = VerifiedDirectory::open_existing(&destination).unwrap();
+        let expected = identity::capture_identity(&source, None).unwrap();
+        let mut blocked = None;
+        let mut observer = |event| {
+            if let crate::fs_safety::FileOperationEvent::Progress(progress) = event {
+                if progress.stage == "copying" && progress.processed_items == 1 && blocked.is_none()
+                {
+                    let stage = fs::read_dir(&destination)
+                        .unwrap()
+                        .next()
+                        .unwrap()
+                        .unwrap()
+                        .path();
+                    assert!(stage
+                        .file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .starts_with(".fylura-stage-"));
+                    blocked = Some(fs::write(stage, b"incoming").is_err());
+                }
+            }
+            Ok(())
+        };
+        copy_commit_source_preserving_path(
+            &source,
+            Some(&expected),
+            parent,
+            std::ffi::OsStr::new("published"),
+            None,
+            Some(&mut observer),
+        )
+        .unwrap();
+        assert_eq!(fs::read(&source).unwrap(), b"original");
+        assert_eq!(
+            fs::read(destination.join("published")).unwrap(),
+            b"original"
+        );
+        assert_eq!(blocked, Some(true));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn directory_copy_rejects_rebound_stage_after_verification() {
+        check_directory_stage_binding(false);
+    }
+
+    #[test]
+    fn directory_move_rejects_rebound_stage_even_with_matching_contents() {
+        check_directory_stage_binding(true);
+    }
+
+    fn check_directory_stage_binding(moving: bool) {
+        let root = fixture("directory-stage-binding");
+        let source = root.join("source");
+        let destination = root.join("destination");
+        let displaced = root.join("displaced");
+        fs::create_dir(&source).unwrap();
+        fs::create_dir(&destination).unwrap();
+        fs::write(source.join("data"), b"original").unwrap();
+        let parent = VerifiedDirectory::open_existing(&destination).unwrap();
+        let expected = identity::capture_namespace_identity_only(&source, None).unwrap();
+        let name = std::ffi::OsStr::new("published");
+        let point = if moving {
+            "publishing"
+        } else {
+            "verify_source"
+        };
+        let incoming = if moving { b"original" } else { b"incoming" };
+        let mut replacement = None;
+        let mut observer = |event| {
+            if let crate::fs_safety::FileOperationEvent::Progress(progress) = event {
+                if progress.stage == point && replacement.is_none() {
+                    let stage = fs::read_dir(&destination)
+                        .unwrap()
+                        .next()
+                        .unwrap()
+                        .unwrap()
+                        .path();
+                    assert!(stage
+                        .file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .starts_with(".fylura-stage-"));
+                    fs::rename(&stage, &displaced).unwrap();
+                    fs::create_dir(&stage).unwrap();
+                    fs::write(stage.join("data"), incoming).unwrap();
+                    replacement = Some(stage);
+                }
+            }
+            Ok(())
+        };
+        let result = if moving {
+            let claim_path = source_claim::planned_claim_path(&source, "stage-binding").unwrap();
+            let mut claim = source_claim::claim_source_at(
+                &source,
+                &expected,
+                &claim_path,
+                "stage-binding",
+                None,
+            )
+            .unwrap();
+            copy_commit_claim(&mut claim, parent, name, None, Some(&mut observer))
+        } else {
+            copy_commit_source_preserving_path(
+                &source,
+                Some(&expected),
+                parent,
+                name,
+                None,
+                Some(&mut observer),
+            )
+        };
+        let stage = replacement.expect("observer must have displaced the verified directory");
+        assert!(
+            matches!(result, Err(AtomicMoveError::StagingIdentityChanged)),
+            "{result:?}"
+        );
+        assert_eq!(fs::read(source.join("data")).unwrap(), b"original");
+        assert_eq!(fs::read(displaced.join("data")).unwrap(), b"original");
+        assert_eq!(fs::read(stage.join("data")).unwrap(), incoming);
+        assert!(!destination.join(name).exists());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

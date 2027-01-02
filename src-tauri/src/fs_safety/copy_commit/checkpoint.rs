@@ -78,7 +78,9 @@ pub(super) fn open<'a>(
         }
     }
     let Some(resume) = response.get() else {
-        return Ok((StagingFile::create(parent, target)?, None));
+        // Copy verifies the source stream and may skip a second full read of
+        // the stage. Keep the writer exclusive through handle publication.
+        return Ok((StagingFile::protected(parent, target)?, None));
     };
     let directory = parent.identity();
     if let Some(encoded) = resume {
@@ -134,7 +136,7 @@ pub(super) fn open<'a>(
             Some(session),
         ));
     }
-    let file = StagingFile::create(parent, target)?;
+    let file = StagingFile::protected(parent, target)?;
     if !supported(&file.handle) {
         return Ok((file, None));
     }

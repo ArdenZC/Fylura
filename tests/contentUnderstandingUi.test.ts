@@ -2,11 +2,21 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { makeTranslator } from "../src/i18n";
-import { contentStatusLabel } from "../src/views/fileLibrary/library/ContentUnderstandingSheet";
+import { contentBlockedReasonLabel, contentStatusLabel } from "../src/views/fileLibrary/library/ContentUnderstandingSheet";
 
 const read = (path: string) => readFileSync(resolve(path), "utf8");
 
 describe("PR9 Content Understanding surface", () => {
+  it("separates PDF extraction limits and visibility from visual corruption", () => {
+    for (const lang of ["zh", "en"] as const) {
+      const t = makeTranslator(lang);
+      expect(contentBlockedReasonLabel("content_pdf_ambiguous_revision", t)).toBe(t("contentBlockedPdfVisibility"));
+      expect(contentBlockedReasonLabel("content_pdf_invalid", t)).toBe(t("contentBlockedPdfStructure"));
+      expect(contentBlockedReasonLabel("content_encrypted_document", t)).toBe(t("contentBlockedEncrypted"));
+      expect(contentBlockedReasonLabel("content_pdf_page_limit_exceeded", t)).toBe(t("contentBlockedSafetyLimit"));
+    }
+  });
+
   it("keeps the File Library Inspector concise and delegates the workflow", () => {
     const inspector = read("src/views/fileLibrary/context/FileLibraryInspector.tsx");
     const libraryMode = read("src/views/fileLibrary/library/LibraryMode.tsx");

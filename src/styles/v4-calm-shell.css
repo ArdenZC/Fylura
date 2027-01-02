@@ -79,8 +79,7 @@
 }
 
 /* 面板之间的沟槽也收一档，别让三块浮得那么散 */
-.zc-shell-body,
-.zc-app-frame > .zc-app-body {
+.zc-shell-body {
   gap: 8px;
 }
 

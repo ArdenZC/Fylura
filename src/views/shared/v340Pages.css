@@ -20,37 +20,12 @@
   padding-bottom: 32px;
 }
 
-.v340-page-head {
-  display: flex;
-  min-width: 0;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px 20px;
-}
-
-.v340-page-title {
-  margin: 0;
-  color: var(--zc-text-primary);
-  font-size: 22px;
-  font-weight: 620;
-  letter-spacing: -0.015em;
-  line-height: 1.25;
-}
-
 .v340-page-sub {
   max-width: 62ch;
   margin: 5px 0 0;
   color: var(--zc-text-tertiary);
   font-size: 12.5px;
   line-height: 1.6;
-}
-
-.v340-page-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
 }
 
 /* --------------------------------------------------------- section head */
@@ -176,10 +151,6 @@
   background: var(--zc-surface-raised);
 }
 
-.v340-status-actions-spacer {
-  flex: 1 1 auto;
-}
-
 .v340-dot {
   width: 7px;
   height: 7px;
@@ -216,11 +187,6 @@
 
 .v340-panel-pad {
   padding: 16px;
-}
-
-.v340-panel-quiet {
-  background: var(--zc-surface-subtle);
-  box-shadow: none;
 }
 
 /* ------------------------------------------------------------ task rows */

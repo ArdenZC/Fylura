@@ -8,35 +8,17 @@
   overflow: hidden;
 }
 
-.browse-mode-header,
 .browse-mode-toolbar,
-.browse-location-card,
-.browse-entry-row {
+.browse-location-card {
   border: 1px solid var(--zc-border);
   background: var(--zc-surface);
 }
 
-.browse-mode-header {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  border: 0;
-  border-radius: 0;
-  padding: 0;
-}
-
-.browse-mode-title,
-.browse-location-title,
-.browse-entry-name {
+.browse-location-title {
   color: var(--zc-text-primary);
 }
 
 .browse-mode-description,
-.browse-location-meta,
-.browse-entry-kind,
-.browse-entry-meta,
 .browse-selection-summary {
   color: var(--zc-text-secondary);
 }
@@ -47,7 +29,6 @@
   line-height: 1.55;
 }
 
-.browse-mode-actions,
 .browse-mode-toolbar,
 .browse-breadcrumbs,
 .browse-location-actions {
@@ -56,7 +37,6 @@
   gap: 8px;
 }
 
-.browse-mode-actions,
 .browse-location-actions {
   flex-wrap: wrap;
   justify-content: flex-end;
@@ -102,11 +82,8 @@
 
 .browse-action:focus-visible,
 .browse-breadcrumb:focus-visible,
-.browse-location-open:focus-visible,
-.browse-entry-row:focus-visible,
-.browse-entry-list:focus-visible,
-.browse-entry-open:focus-visible {
-  outline: 2px solid var(--zc-focus-ring);
+.browse-location-open:focus-visible {
+  outline: 2px solid var(--zc-focus);
   outline-offset: 2px;
 }
 
@@ -305,10 +282,6 @@
   padding-bottom: 4px;
 }
 
-.browse-location-intro {
-  max-width: 720px;
-}
-
 .browse-location-grid {
   display: grid;
   min-width: 0;
@@ -356,13 +329,6 @@
   white-space: nowrap;
 }
 
-.browse-location-meta {
-  display: block;
-  margin-top: 3px;
-  font-size: 12px;
-  line-height: 1.5;
-}
-
 .browse-location-status {
   display: inline-flex;
   align-items: center;
@@ -384,135 +350,12 @@
   overflow: hidden;
 }
 
-.browse-results-status {
-  min-height: 20px;
-  color: var(--zc-text-secondary);
-  font-size: 12px;
-}
-
-.browse-entry-list {
-  display: flex;
-  min-height: 0;
-  flex: 1;
-  flex-direction: column;
-  gap: 6px;
-  overflow: auto;
-  padding: 2px;
-  scrollbar-width: thin;
-}
-
-.browse-entry-row {
-  display: grid;
-  min-height: 58px;
-  min-width: 0;
-  grid-template-columns: 32px minmax(0, 1fr) minmax(130px, auto) 32px;
-  align-items: center;
-  gap: 10px;
-  border-radius: var(--zc-radius-row);
-  padding: 8px 10px;
-  cursor: default;
-  transition: border-color var(--zc-duration-fast) var(--zc-ease-standard), background-color var(--zc-duration-fast) var(--zc-ease-standard), box-shadow var(--zc-duration-fast) var(--zc-ease-standard);
-}
-
-.browse-entry-row:hover {
-  border-color: var(--zc-control-border-hover);
-  background: var(--zc-surface-hover);
-}
-
-.browse-entry-row.is-selected {
-  border-color: transparent;
-  background: var(--zc-surface-selected);
-}
-
-.browse-entry-row.is-focused:focus-visible {
-  border-color: var(--zc-focus);
-}
-
-.browse-entry-icon {
-  display: grid;
-  width: 30px;
-  height: 30px;
-  place-items: center;
-  border-radius: 8px;
-  background: var(--zc-surface-subtle);
-  color: var(--zc-primary);
-}
-
-.browse-entry-main,
-.browse-entry-meta {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.browse-entry-name,
-.browse-entry-kind,
-.browse-entry-meta > * {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.browse-entry-name {
-  font-size: 13px;
-}
-
-.browse-entry-kind,
-.browse-entry-meta {
-  font-size: 11px;
-}
-
-.browse-entry-meta {
-  align-items: flex-end;
-  text-align: right;
-}
-
-.browse-entry-open {
-  display: grid;
-  width: 30px;
-  height: 30px;
-  place-items: center;
-  border: 1px solid transparent;
-  border-radius: var(--zc-radius-control);
-  color: var(--zc-text-secondary);
-}
-
-.browse-entry-open:hover {
-  border-color: var(--zc-control-border-hover);
-  background: var(--zc-surface-hover);
-  color: var(--zc-text-primary);
-}
-
 .browse-selection-summary {
   min-height: 18px;
   font-size: 12px;
 }
 
-.browse-load-more {
-  align-self: center;
-}
-
-@media (max-width: 1100px) {
-  .browse-mode-header {
-    flex-wrap: wrap;
-  }
-
-  .browse-mode-actions {
-    justify-content: flex-start;
-  }
-
-  .browse-entry-row {
-    grid-template-columns: 30px minmax(0, 1fr) 30px;
-  }
-
-  .browse-entry-meta {
-    display: none;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .browse-entry-row,
   .browse-action,
   .browse-breadcrumb,
   .browse-location-open,
@@ -521,10 +364,6 @@
     animation: none;
   }
 }
-
-.browse-mode-help { font-size: 11px; color: var(--zc-text-secondary); }
-.browse-mode-help summary { cursor: pointer; }
-.browse-mode-help summary:focus-visible { outline: 2px solid var(--zc-focus); outline-offset: 2px; }
 
 .browse-places {
   display: flex;
@@ -555,10 +394,7 @@
 }
 
 /* Status and help are a footer; the first file follows the action row. */
-.browse-mode[data-browse-state="current-folder"] > .browse-mode-header { order: 2; flex: 0 0 auto; border-top: 1px solid var(--zc-divider); min-height: 28px; }
 .browse-mode[data-browse-state="current-folder"] .browse-results-panel { position: relative; }
-.browse-mode[data-browse-state="current-folder"] .browse-results-status { order: 2; flex: 0 0 auto; padding: 2px 4px; font-size: 11px; }
-.browse-mode[data-browse-state="current-folder"] .browse-mode-actions .browse-action { min-height: 26px; padding: 2px 6px; border: 0; background: transparent; font-size: 11px; }
 
 /* Inspector open/close: the list gives up / regains width over 200ms. The
  * panel content itself is data and stays instant (MOTION §3.3). */

@@ -620,8 +620,11 @@ function isContentRevisionConflict(error: unknown): boolean {
   return message.includes("revision") || message.includes("stale") || message.includes("cas");
 }
 
-function contentBlockedReasonLabel(reason: string, t: Translator) {
+export function contentBlockedReasonLabel(reason: string, t: Translator) {
   const normalized = reason.toLowerCase();
+  if (normalized === "content_encrypted_document") return t("contentBlockedEncrypted");
+  if (normalized === "content_pdf_ambiguous_revision") return t("contentBlockedPdfVisibility");
+  if (normalized === "content_pdf_invalid") return t("contentBlockedPdfStructure");
   if (normalized.includes("file_provider")) return t("contentBlockedFileProvider");
   if (normalized.includes("content_availability_unknown")) return t("contentBlockedAvailabilityUnknown");
   if (normalized.includes("cloud_item") || normalized.includes("download_confirmation") || normalized.includes("metadata_only")) return t("contentBlockedCloud");

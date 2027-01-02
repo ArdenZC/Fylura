@@ -85,6 +85,13 @@ owns keyboard intent; mutation refresh is routed to affected pane projections.
 
 Managed AI admission returns queued and skipped counts with the first blocker. A job needs the current volume, source, membership, provider, fingerprint, matching completed job and item before its assessment can populate Query V2 detail or an Organization Plan. The worker bumps the existing library revision in the completion transaction. List filters and sorts remain deterministic file metadata. Current corrections are review-only inputs. Preview, decision CAS and journal authority remain in force. Historical learned rows have no review evidence and stay outside rule loading and prompts. Rule Repository V2 remains the user rule writer.
 
+### Phase 5 frontend responsibilities
+
+- Query V2 projects the indexed classification into rows, detail, filters, sort and counts. The optional detail field `organizationAdvice` uses the same live assessment resolution as the plan. Current user corrections win. Scope and provider changes invalidate the library revision. A proposal cannot grant execution.
+- A window shares the tags and saved views catalog and its pending requests. Each pane owns its applied view, query and selection. `useWorkbenchSession` guards restoration and saves. `useWorkbenchMutations` coalesces refreshes. The current Browse owner receives smart filters only for a matching pane, session and target.
+- `useManagementPane` resolves the active surface. Name, archive and clipboard handlers delegate to existing previews and task owners. `useTransferReview` derives choices from the current task. Only the backend validates transfer tickets and authorizes execution after confirmation. Operation Journal and Restore remain authoritative.
+- List and grid share stable entry actions with current handlers. Rendered rows are a window onto the selection. The preview controller rejects stale host, session and version responses. It joins only identical outstanding image requests. The native registry owns assets and the media element releases its source on disposal.
+
 ### Phase 4 backend responsibilities
 
 - Global Index still owns source authorization, coverage and committed prefixes. MFT resolution and Spotlight caches may request recovery but cannot publish coverage. The single recursive walker feeds the existing sink. A legacy path-only hint can at most navigate to an unverified parent. Opening or revealing a target requires native identity. The Windows pipe watchdog owns only registered transport calls.
@@ -213,9 +220,7 @@ Native cancel/unload/close must revoke host/native-access request ownership and 
 
 ## Runtime ownership
 
-`App.tsx` is a small composition boundary. `AppRuntimeProviders` currently coordinates several lifecycle concerns including settings, capabilities, scan/watcher/background indexing, search-window integration and other startup/runtime effects.
-
-That concentration is a **hardening target**, not evidence of a second durable authority. Future work may split runtime ownership into focused providers/controllers while keeping one application composition root.
+`App.tsx` and `AppRuntimeProviders` compose one application. `useRuntimeSettings` owns load, normalization and persistence. `useRuntimeRules` owns catalog loading and rule persistence. Chrome, window behavior and watcher integration keep their own hooks. The main window bootstrapper releases scan and operation listeners on disposal. A late registration disposes its own listener. Changing pages does not create another owner.
 
 ### Resident process and on-demand windows
 
@@ -267,7 +272,7 @@ Compatibility code is allowed only when it translates into a single current auth
 - `librarySourceOwner.ts` binds a mounted pane to Query V2 and LibrarySelectionV1. Only mounted consumers subscribe to managed refreshes. Recent items resolve their IDs again before Browse admission.
 - Organization Plan items retain durable decisions. The operation queue owns temporary preview names. The Managed AI repository admits classification and plan requests to the existing worker and queue.
 - Duplicate Copy Review uses `fileLibrary/context/FileLibraryInspector.tsx` for its preview dialog. Library Mode uses the shared Quick Preview host. Keep the review dialog until the host supports equivalent copy review and focus recovery on both platforms.
-- Legacy design-token aliases still serve older production surfaces.
+- Phase 5 retired the legacy CSS aliases. Theme and forced color overrides use semantic tokens.
 
 Detailed exit conditions remain recorded in `docs/remediation/LEGACY_RETIREMENT_PLAN.md` and `TECH_DEBT.md` until migrated into accepted debt-retirement changes.
 

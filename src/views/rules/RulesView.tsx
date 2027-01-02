@@ -305,8 +305,8 @@ export function RulesView() {
 
         <section className={cn(panelSurface, "grid gap-4 p-4 min-[1180px]:grid-cols-[minmax(300px,0.82fr)_minmax(0,1.18fr)]")}>
           <div className={cn("grid min-w-0 content-start gap-3", isNarrow && narrowPane === "details" && "hidden")}>
-            <div className="flex items-center justify-end"><span className="text-xs tabular-nums text-[var(--muted)]">{userRules.length}</span></div>
-             {userRules.length ? <AutomationRuleList rules={userRules} activeId={activeRule?.id ?? ""} busyRuleIds={busyRuleIds} toggleErrorIds={toggleErrorIds} listRef={listRef} onSelect={selectRule} onFocus={focusRule} onToggle={(rule, enabled) => void toggle(rule, enabled)} t={t} /> : <div className={cn(emptyState, "grid gap-3")}><div><strong className="block">{t("automationEmptyTitle")}</strong><span className="mt-1 block text-sm text-[var(--muted)]">{t("automationEmptyDesc")}</span></div><button ref={emptyCreateRef} type="button" className={buttonPrimary} onClick={(event) => openCreateChoice(event.currentTarget)}><Plus size={16} />{t("createFirstRule")}</button></div>}
+            <div className="flex items-center justify-end"><span className="text-xs tabular-nums text-[var(--zc-text-secondary)]">{userRules.length}</span></div>
+             {userRules.length ? <AutomationRuleList rules={userRules} activeId={activeRule?.id ?? ""} busyRuleIds={busyRuleIds} toggleErrorIds={toggleErrorIds} listRef={listRef} onSelect={selectRule} onFocus={focusRule} onToggle={(rule, enabled) => void toggle(rule, enabled)} t={t} /> : <div className={cn(emptyState, "grid gap-3")}><div><strong className="block">{t("automationEmptyTitle")}</strong><span className="mt-1 block text-sm text-[var(--zc-text-secondary)]">{t("automationEmptyDesc")}</span></div><button ref={emptyCreateRef} type="button" className={buttonPrimary} onClick={(event) => openCreateChoice(event.currentTarget)}><Plus size={16} />{t("createFirstRule")}</button></div>}
 
             <section className="mt-2 grid gap-3 border-t border-[var(--zc-divider)] pt-4">
               <div className="flex items-start gap-2"><ShieldCheck size={17} className="mt-0.5 shrink-0 text-[var(--zc-success-text)]" /><div><strong className="text-sm">{t("automationSafetyTitle")}</strong><p className={mutedText}>{t("automationSafetyBoundary")}</p></div></div>
@@ -348,11 +348,11 @@ export function RulesView() {
         <div className="grid gap-3">
           <Button variant="secondary" className="w-full justify-start gap-3 whitespace-normal text-left" onClick={() => setCreateRuleMode("proposal")}>
             <Zap size={17} aria-hidden="true" />
-            <span className="grid min-w-0 gap-1"><strong>{t("automationCreateRuleNaturalLanguage")}</strong><span className="text-xs font-normal text-[var(--muted)]">{t("automationCreateRuleNaturalLanguageDesc")}</span></span>
+            <span className="grid min-w-0 gap-1"><strong>{t("automationCreateRuleNaturalLanguage")}</strong><span className="text-xs font-normal text-[var(--zc-text-secondary)]">{t("automationCreateRuleNaturalLanguageDesc")}</span></span>
           </Button>
           <Button variant="secondary" className="w-full justify-start gap-3 whitespace-normal text-left" onClick={(event) => openRuleEditor("new", event.currentTarget)}>
             <Plus size={17} aria-hidden="true" />
-            <span className="grid min-w-0 gap-1"><strong>{t("automationCreateRuleManual")}</strong><span className="text-xs font-normal text-[var(--muted)]">{t("automationCreateRuleManualDesc")}</span></span>
+            <span className="grid min-w-0 gap-1"><strong>{t("automationCreateRuleManual")}</strong><span className="text-xs font-normal text-[var(--zc-text-secondary)]">{t("automationCreateRuleManualDesc")}</span></span>
           </Button>
         </div>
       )}

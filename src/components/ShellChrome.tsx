@@ -156,9 +156,9 @@ export function CloseChoiceDialog({
         </div>
         <div className="text-center">
           <h2 id={titleId} className="text-xl font-semibold">{t("closeChoiceTitle")}</h2>
-          <p id={descriptionId} className="mt-2 text-sm text-[var(--muted)]">{t("closeChoiceDesc")}</p>
+          <p id={descriptionId} className="mt-2 text-sm text-[var(--zc-text-secondary)]">{t("closeChoiceDesc")}</p>
         </div>
-        <label className="flex items-center justify-center gap-2 text-sm text-[var(--muted)]">
+        <label className="flex items-center justify-center gap-2 text-sm text-[var(--zc-text-secondary)]">
           <input type="checkbox" checked={remember} onChange={(event) => setRemember(event.target.checked)} />
           <span>{t("doNotAskAgain")}</span>
         </label>

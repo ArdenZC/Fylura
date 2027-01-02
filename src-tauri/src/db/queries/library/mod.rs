@@ -303,7 +303,25 @@ pub struct FileLibrarySummaryDto {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct LibraryOrganizationAdvice {
+    pub file_type: String,
+    pub purpose: String,
+    pub lifecycle: String,
+    pub risk: String,
+    pub confidence: f64,
+    pub reason: String,
+    pub action: String,
+    pub suggested_name: String,
+    pub requires_review: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FileLibraryDetailDto {
+    /// Transient advisory projection. Query membership and sort keys always
+    /// refer to the indexed classification, including confirmed corrections.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub organization_advice: Option<LibraryOrganizationAdvice>,
     pub id: String,
     pub name: String,
     pub path: String,
@@ -2153,6 +2171,7 @@ fn detail_from_row(row: &Row<'_>) -> rusqlite::Result<FileLibraryDetailDto> {
     let matched_rules: String = row.get(16)?;
     let path: String = row.get(2)?;
     Ok(FileLibraryDetailDto {
+        organization_advice: None,
         id: row.get(0)?,
         name: row.get(1)?,
         path: path.clone(),

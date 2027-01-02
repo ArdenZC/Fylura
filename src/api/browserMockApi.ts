@@ -29,7 +29,6 @@ import type {
   DedupeGroupMember,
   DedupeGroupPage,
   DedupeRun,
-  AnalysisDetector,
   AnalysisDetectorDescriptor,
   AnalysisFinding,
   AnalysisFindingDecision,
@@ -71,8 +70,6 @@ import type {
   RuleDraftV2,
   RuleProposal,
   RuleProposalImpact,
-  RuleExecutionMode,
-  ContentArtifact,
   ContentScopePolicy,
   MutateFileUserTagsRequest,
   MutateFileUserTagsResult,
@@ -86,7 +83,6 @@ import type {
   StorageCandidate,
   StorageCleanupScanStatus
 } from "../types/domain";
-import type { View } from "../types/ui";
 import { DEFAULT_SEARCH_HOTKEY } from "../utils/hotkeys";
 import { isFileWorkspaceMockCommand, mockFileWorkspaceInvoke, mockSearchParent } from "./fileWorkspaceMockApi";
 import type {
@@ -2217,16 +2213,6 @@ function mockManagedRootsForRequest(request: ManagedScanRequest): ScanRootDto[] 
 
 function mockManagedScanRoots(): ScanRootDto[] {
   return mockManagedRootsForRequest(mockManagedScanState?.request ?? { roots: [], dedupe: false });
-}
-
-export function isTauriRuntimeUnavailable(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  return message.includes("reading 'invoke'")
-    || message.includes("reading \"invoke\"")
-    || message.includes("reading 'listen'")
-    || message.includes("reading \"listen\"")
-    || message.includes("__TAURI_INTERNALS__")
-    || message.includes("Tauri");
 }
 
 export { isBrowserMockEnabled } from "../utils/runtimeMode";

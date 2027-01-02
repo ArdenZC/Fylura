@@ -6,5 +6,3 @@ export const runtimeApi = {
     return invokeCommand<void>("insert_file", { file });
   }
 };
-
-export type RuntimeApi = typeof runtimeApi;

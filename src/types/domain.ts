@@ -926,6 +926,11 @@ export type FilePersonalMetadataRequest =
   | { kind: "list"; favorites: boolean; offset: number; tagId?: string };
 
 export interface FileLibraryDetail {
+  organizationAdvice?: Pick<FileLibrarySummary, "fileType" | "purpose" | "lifecycle" | "risk" | "confidence" | "requiresReview"> & {
+    reason: string;
+    action: string;
+    suggestedName: string;
+  };
   id: string;
   name: string;
   path: string;
@@ -2286,41 +2291,4 @@ export interface RecoveryActionResult {
   original_log: OperationLog;
   action_log: OperationLog;
   target_path: string | null;
-}
-
-export interface RestoreBatch {
-  batch_id: string;
-  created_at: string;
-  total: number;
-  success: number;
-  failed: number;
-  skipped: number;
-  restorable: number;
-  restored: number;
-  expires_at: string;
-}
-
-export interface RestorePreviewItem {
-  log_id: string;
-  batch_id: string;
-  operation_type: string;
-  current_path: string;
-  restore_path: string;
-  old_name: string;
-  new_name: string;
-  can_restore: boolean;
-  blocking_reason: string | null;
-}
-
-export interface RestorePreview {
-  batch_id: string;
-  items: RestorePreviewItem[];
-}
-
-export interface RestoreBatchResult {
-  batch_id: string;
-  restored: number;
-  failed: number;
-  skipped: number;
-  items: RestorePreviewItem[];
 }

@@ -164,9 +164,10 @@ export function useLibrarySourceOwner({ onError }: { onError: (error: unknown) =
   const loadTags = useFileLibraryTagStore((state) => state.load);
   const mutateTags = useFileLibraryTagStore((state) => state.mutate);
   const savedViews = useFileLibrarySavedViewStore((state) => state.views);
-  const activeViewId = useFileLibrarySavedViewStore((state) => state.activeViewId);
+  const appliedView = useFileLibraryQueryStore((state) => state.activeViewId);
+  const activeViewId = savedViews.some(view => view.id === appliedView) ? appliedView : null;
   const loadSavedViews = useFileLibrarySavedViewStore((state) => state.load);
-  const setActiveViewId = useFileLibrarySavedViewStore((state) => state.setActiveViewId);
+  const setActiveViewId = useFileLibraryQueryStore((state) => state.setActiveViewId);
 
   const clearExecutionIntent = useOperationQueueStore((state) => state.clearExecutionIntent);
   const refreshPreviewsForFiles = useOperationQueueStore((state) => state.refreshPreviewsForFiles);
@@ -314,10 +315,19 @@ export function useLibrarySourceOwner({ onError }: { onError: (error: unknown) =
  * helper makes the window-only contract explicit and testable without ever
  * mapping a logical collection into a second presentation model.
  */
+// A new immutable Query V2 summary always gets a new projection. A different
+// file with the same ID or name must never inherit the old row.
+const projected = new WeakMap<FileLibrarySummary, LibraryPresentationEntry>();
+
 export function libraryPresentationEntryAt(
   files: readonly FileLibrarySummary[],
   index: number
 ): LibraryPresentationEntry | undefined {
   const summary = files[index];
-  return summary ? adaptLibrarySummary(summary) : undefined;
+  if (!summary) return undefined;
+  const existing = projected.get(summary);
+  if (existing) return existing;
+  const entry = adaptLibrarySummary(summary);
+  projected.set(summary, entry);
+  return entry;
 }

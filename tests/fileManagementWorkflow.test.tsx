@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { fileWorkspaceApi } from "../src/api/fileWorkspaceApi";
 import { act, useState } from "react";
 import { PaneContext, type PaneContextValue } from "../src/views/fileLibrary/workbench/PaneContext";
 import { defaultFileLibraryProjection } from "../src/store/useFileLibraryV2Store";
@@ -361,6 +362,31 @@ describe("File Library manual management workflow", () => {
     expect(api.executeTransfer).toHaveBeenCalledTimes(2);
     expect(refresh).toHaveBeenCalledOnce();
     expect(document.body.textContent).toContain("processed 1001/1001");
+  });
+
+  it("compares an explicit pair across basket pages and cancels a stale selection", async () => {
+    const entries = Array.from({ length: 41 }, (_, index) => ({
+      id: "file-" + index, name: "same.txt", path: "C:/" + index + "/same.txt",
+      isDirectory: index === 0, status: "available" as const,
+    }));
+    vi.mocked(api.basketPage).mockImplementation(async ({ offset, limit }) => ({
+      entries: entries.slice(offset, offset + limit), total: entries.length,
+    }));
+    const compare = vi.spyOn(fileWorkspaceApi, "compareBasket").mockReturnValue(new Promise(() => {}));
+    useFileManagementStore.setState({ basketOpen: true });
+    await render();
+    const choices = () => document.querySelectorAll<HTMLInputElement>(".fm-basket input");
+    expect(choices()[0].disabled).toBe(true);
+    await act(async () => choices()[2].click());
+    expect(button(t("fmBasketCompare")).disabled).toBe(true);
+    await click(t("fmNext"));
+    await act(async () => choices()[0].click());
+    await click(t("fmBasketCompare"));
+    expect(compare).toHaveBeenCalledWith(["file-2", "file-40"], expect.any(AbortSignal));
+    await act(async () => choices()[0].click());
+    expect(compare.mock.calls[0][1]?.aborted).toBe(true);
+    expect(button(t("fmBasketCompare")).disabled).toBe(true);
+    expect(api.basketRemove).not.toHaveBeenCalled();
   });
 
   it("moves a persistent basket larger than 1,000 entries in bounded batches", async () => {

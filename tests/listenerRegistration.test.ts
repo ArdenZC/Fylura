@@ -305,6 +305,24 @@ describe("listener registration guards", () => {
     expect(useOperationQueueStore.getState().registrationPromise).toBeNull();
   });
 
+  it("releases a late operation subscription without replacing its successor", async () => {
+    const late = deferred<() => void>();
+    const oldCleanup = vi.fn(), newCleanup = vi.fn();
+    apiMocks.onOperationProgress.mockReturnValueOnce(late.promise).mockResolvedValueOnce(newCleanup);
+    const store = useOperationQueueStore.getState();
+    const first = store.initializeOperationQueue();
+    await vi.waitFor(() => expect(apiMocks.onOperationProgress).toHaveBeenCalledTimes(1));
+    store.releaseOperationListeners();
+    await store.initializeOperationQueue();
+    late.resolve(oldCleanup);
+    await first;
+    expect(oldCleanup).toHaveBeenCalledTimes(1);
+    expect(newCleanup).not.toHaveBeenCalled();
+    expect(useOperationQueueStore.getState().listenersRegistered).toBe(true);
+    store.releaseOperationListeners();
+    expect(newCleanup).toHaveBeenCalledTimes(1);
+  });
+
   it("deduplicates concurrent operation listener registration calls", async () => {
     const pendingLogs = deferred<unknown[]>();
     apiMocks.getOperationLogs.mockReturnValueOnce(pendingLogs.promise);

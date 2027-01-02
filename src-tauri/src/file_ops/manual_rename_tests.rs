@@ -80,21 +80,41 @@ impl Fixture {
     }
     pub(super) fn finish(self) {
         drop(self.db);
-        #[cfg(windows)]
-        {
-            for attempt in 0..=10 {
-                match fs::remove_dir_all(&self.root) {
-                    Ok(()) => return,
-                    Err(error) if error.raw_os_error() == Some(32) && attempt < 10 => {
-                        std::thread::sleep(std::time::Duration::from_millis(100));
-                    }
-                    Err(error) => panic!("could not remove test fixture: {error}"),
-                }
-            }
-        }
-        #[cfg(not(windows))]
-        fs::remove_dir_all(self.root).unwrap();
+        remove_fixture(|| fs::remove_dir_all(&self.root)).expect("remove isolated rename fixture");
     }
+}
+
+// A database sidecar may appear between read_dir and rmdir. Keep retries
+// bounded and fail the test on a persistent or unrelated cleanup error.
+fn remove_fixture(mut remove: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
+    for _ in 0..10 {
+        match remove() {
+            Err(error)
+                if error.kind() == std::io::ErrorKind::DirectoryNotEmpty
+                    || (cfg!(windows) && error.raw_os_error() == Some(32)) =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            result => return result,
+        }
+    }
+    remove()
+}
+
+#[test]
+fn rename_fixture_retries_a_late_entry_and_reports_other_cleanup_errors() {
+    use std::io::ErrorKind;
+    let mut attempts = 0;
+    let result = remove_fixture(|| {
+        attempts += 1;
+        match attempts {
+            1 => Err(ErrorKind::DirectoryNotEmpty.into()),
+            2 => Err(ErrorKind::PermissionDenied.into()),
+            _ => panic!("permission errors must not be retried"),
+        }
+    });
+    assert_eq!(attempts, 2);
+    assert_eq!(result.unwrap_err().kind(), ErrorKind::PermissionDenied);
 }
 
 #[test]

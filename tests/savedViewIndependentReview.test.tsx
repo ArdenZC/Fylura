@@ -74,7 +74,8 @@ describe("Saved View independent review behavior", () => {
     useFileLibraryQueryStore.setState({ spec: { ...defaultFileLibraryQuerySpec, scope: { kind: "all_enabled_roots" } }, fingerprint: null, snapshotRevision: null, scopeHealth: null });
     useFileLibraryResultStore.setState({ files: [], totalCount: 0, isLoading: false, resultState: "empty", error: null });
     useFileLibrarySelectionStore.setState({ selection: null, focusedId: "", anchorIndex: -1 });
-    useFileLibrarySavedViewStore.setState({ views: [], activeViewId: null, isLoading: false, error: null });
+    useFileLibraryQueryStore.getState().setActiveViewId(null);
+  useFileLibrarySavedViewStore.setState({ views: [], isLoading: false, error: null });
     vi.spyOn(tauriApi, "listUserTags").mockResolvedValue([]);
     vi.spyOn(tauriApi, "listLibrarySavedViews").mockResolvedValue([savedView]);
     vi.spyOn(tauriApi, "deleteLibrarySavedView").mockResolvedValue(true);
@@ -112,16 +113,16 @@ describe("Saved View independent review behavior", () => {
     select!.value = savedView.id;
     await act(async () => select?.dispatchEvent(new Event("change", { bubbles: true })));
     await flush(10);
-    expect(useFileLibrarySavedViewStore.getState().activeViewId).toBe(savedView.id);
+    expect(useFileLibraryQueryStore.getState().activeViewId).toBe(savedView.id);
     await flush(350);
     await flush(10);
-    expect(useFileLibrarySavedViewStore.getState().activeViewId).toBe(savedView.id);
+    expect(useFileLibraryQueryStore.getState().activeViewId).toBe(savedView.id);
 
     const fileRow = container.querySelector<HTMLElement>('[role="option"][aria-label*="report.pdf"]');
     expect(fileRow).toBeTruthy();
     await act(async () => fileRow?.dispatchEvent(new MouseEvent("click", { bubbles: true })));
     await flush(2);
-    expect(useFileLibrarySavedViewStore.getState().activeViewId).toBe(savedView.id);
+    expect(useFileLibraryQueryStore.getState().activeViewId).toBe(savedView.id);
 
     const filterButton = [...container.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent?.includes("筛选"));
     expect(filterButton).toBeTruthy();
@@ -135,7 +136,7 @@ describe("Saved View independent review behavior", () => {
       fileTypeFilter?.dispatchEvent(new Event("change", { bubbles: true }));
     });
     await flush(2);
-    expect(useFileLibrarySavedViewStore.getState().activeViewId).toBeNull();
+    expect(useFileLibraryQueryStore.getState().activeViewId).toBeNull();
 
     const input = container.querySelector<HTMLInputElement>('input[aria-label="在文件库中搜索"]');
     expect(input).toBeTruthy();
@@ -145,7 +146,7 @@ describe("Saved View independent review behavior", () => {
       input?.dispatchEvent(new Event("input", { bubbles: true }));
     });
     await flush(10);
-    expect(useFileLibrarySavedViewStore.getState().activeViewId).toBeNull();
+    expect(useFileLibraryQueryStore.getState().activeViewId).toBeNull();
   });
 
   it("clears the active id when the current saved view is deleted", async () => {
@@ -156,7 +157,7 @@ describe("Saved View independent review behavior", () => {
     select!.value = savedView.id;
     await act(async () => select?.dispatchEvent(new Event("change", { bubbles: true })));
     await flush(4);
-    expect(useFileLibrarySavedViewStore.getState().activeViewId).toBe(savedView.id);
+    expect(useFileLibraryQueryStore.getState().activeViewId).toBe(savedView.id);
 
     const manager = [...container.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent?.includes("管理已保存视图"));
     expect(manager).toBeTruthy();
@@ -172,6 +173,6 @@ describe("Saved View independent review behavior", () => {
     await flush(4);
 
     expect(tauriApi.deleteLibrarySavedView).toHaveBeenCalledWith({ id: savedView.id, expectedRevision: savedView.revision });
-    expect(useFileLibrarySavedViewStore.getState().activeViewId).toBeNull();
+    expect(useFileLibraryQueryStore.getState().activeViewId).toBeNull();
   });
 });

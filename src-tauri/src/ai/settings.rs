@@ -585,6 +585,7 @@ fn persist_ai_settings_in_transaction(
         // Retire the current attempts in the same commit, including a switch
         // away and back or a key-only change through the recovery marker.
         crate::global_index::managed_worker::retire_changed_settings_claims(transaction)?;
+        crate::db::bump_library_query_revision_in_transaction(transaction)?;
     }
     // Provider/model/prompt policy changes invalidate provider-derived content
     // facts without deleting the deterministic local extraction. The next

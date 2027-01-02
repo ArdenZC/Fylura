@@ -63,12 +63,6 @@
 }
 
 /* 按钮：36 → 32 */
-.zc-btn {
-  height: 32px;
-  padding: 0 12px;
-  border-radius: 7px;
-  font-size: 12.5px;
-}
 
 /* 整理页空态卡：672 的封顶 + 24 内边距，在宽屏里像一座孤岛 */
 .v340-panel.max-w-2xl {

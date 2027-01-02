@@ -180,6 +180,7 @@ function MultiInspector({ summary, selectedCount, t, onViewSuggestions, onViewOp
 
 function SingleInspector({ detail, language, t, onPreview, onReveal, showPrimaryFileActions, onViewSuggestions, onViewOperations, onPermanentDelete, onOpenContentUnderstanding, availableTags, onToggleTag }: { detail: FileLibraryDetail; language: Language; t: Translator; onPreview: (event: MouseEvent<HTMLButtonElement>, file: FileLibraryDetail) => void; onReveal: (fileId: string) => void; showPrimaryFileActions: boolean; onViewSuggestions: () => void; onViewOperations: () => void; onPermanentDelete?: (file: FileLibraryDetail) => void; onOpenContentUnderstanding: (file: FileLibraryDetail, trigger: HTMLElement) => void; availableTags: UserTag[]; onToggleTag?: (tagId: string, operation: "add" | "remove") => void }) {
   const missing = detail.isStale;
+  const advice = missing ? undefined : detail.organizationAdvice;
   const [showThumbnail, setShowThumbnail] = useState(false);
   const selectedTagIds = new Set(detail.tags.map((tag) => tag.id));
   return (
@@ -200,13 +201,24 @@ function SingleInspector({ detail, language, t, onPreview, onReveal, showPrimary
       {showPrimaryFileActions ? <div className="flex flex-wrap gap-2">{!missing ? <button type="button" className={buttonSecondary} onClick={(event) => onPreview(event, detail)}>{t("libraryPreview")}</button> : null}<button className={buttonSecondary} onClick={() => onReveal(detail.id)}>{libraryRevealLabel(t)}</button></div> : null}
       <FilePersonalMetadataEditor key={detail.id} fileId={detail.id} t={t} />
       <details onToggle={(event) => setShowThumbnail(event.currentTarget.open)}><summary className="cursor-pointer text-sm font-semibold">{t(showPrimaryFileActions ? "libraryPreview" : "libraryQuickLookThumbnail")}</summary>{showThumbnail ? <InspectorQuickLookPreview file={detail} t={t} /> : null}</details>
-      <details><summary className="cursor-pointer text-sm font-semibold">{t("libraryClassification")}</summary><dl className="mt-3 grid gap-3 text-sm">
+      <details><summary className="cursor-pointer text-sm font-semibold">{language === "zh" ? "文件库分类（用于筛选和统计）" : "Library classification (filters and counts)"}</summary><dl className="mt-3 grid gap-3 text-sm">
         <InspectorField label={t("libraryClassification")} value={detail.suggestedAction || t("unknown")} />
         <InspectorField label={t("lifecycle")} value={detail.lifecycle} />
         <InspectorField label={t("risk")} value={detail.risk} />
         <InspectorField label={t("libraryClassificationReason")} value={detail.classificationReason || t("unknown")} />
         <InspectorField label={t("confidence")} value={confidenceLabel(detail.confidence, t)} />
       </dl></details>
+      {advice && <section className="grid gap-2 text-sm" data-library-organization-advice>
+        <h4 className="font-semibold">{language === "zh" ? "AI 整理建议（待审核）" : "AI organization suggestion for review"}</h4>
+        <dl className="grid gap-2">
+          <InspectorField label={t("libraryClassification")} value={advice.fileType + " · " + advice.purpose} />
+          <InspectorField label={t("lifecycle")} value={advice.lifecycle} />
+          <InspectorField label={t("risk")} value={advice.risk} />
+          <InspectorField label={t("confidence")} value={confidenceLabel(advice.confidence, t)} />
+          <InspectorField label={language === "zh" ? "建议操作" : "Suggested action"} value={[advice.action, advice.suggestedName].filter(Boolean).join(" · ")} />
+          <InspectorField label={t("libraryClassificationReason")} value={advice.reason} />
+        </dl>
+      </section>}
       <details><summary className="cursor-pointer text-sm font-semibold">{t("contentUnderstandingTitle")}</summary><section className="grid gap-2 border-t border-[var(--zc-divider)] pt-3" aria-labelledby="content-understanding-title">
         <div><h3 id="content-understanding-title" className="text-sm font-semibold text-[var(--zc-text-primary)]">{t("contentUnderstandingTitle")}</h3><p className="mt-1 text-xs leading-5 text-[var(--zc-text-secondary)]">{t("contentSourceUnchanged")}</p></div>
         <InspectorField label={t("contentStatus")} value={contentStatusLabel(detail.contentStatus, t)} />

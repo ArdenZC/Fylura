@@ -1,7 +1,6 @@
 import { invokeCommand, listenTo, type EventHandler } from "./core";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import type { DedupeGroup, DedupeGroupMember, DedupeGroupPage, DedupeRun, StartDedupeRunRequest } from "../types/domain";
-import type { DedupeProgressPayload } from "./types";
 
 export const dedupeApi = {
   startDedupeRun(request: StartDedupeRunRequest): Promise<DedupeRun> {
@@ -38,5 +37,3 @@ export const dedupeApi = {
     return listenTo("dedupe-run-updated", handler);
   }
 };
-
-export type DedupeApi = typeof dedupeApi;

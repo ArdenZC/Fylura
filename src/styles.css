@@ -23,41 +23,12 @@
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
-
-  /* Legacy aliases keep untouched pages stable while Solid / Calm roles converge. */
-  --bg: var(--zc-canvas);
-  --surface: var(--zc-surface);
-  --surface-soft: var(--zc-surface-subtle);
-  --surface-strong: var(--zc-surface-overlay);
-  --ink: var(--zc-text-primary);
-  --muted: var(--zc-text-secondary);
-  --quiet: var(--zc-text-tertiary);
-  --line: var(--zc-border);
-  --line-dark: var(--zc-divider);
-  --primary: var(--zc-primary);
-  --accent: var(--zc-brand-green);
-  --success: var(--zc-success);
-  --warning: var(--zc-warning);
-  --danger: var(--zc-danger);
-  --purple: var(--zc-purple);
-  --shadow: var(--zc-shadow-raised);
-  --shadow-strong: var(--zc-shadow-float);
-  --shadow-cmd: var(--zc-shadow-spotlight);
-  --inset: inset 0 1px 2px rgba(255, 255, 255, 0.92);
-  --radius-lg: var(--zc-radius-window);
-  --radius-md: var(--zc-radius-panel);
-  --radius-sm: var(--zc-radius-control);
-  --ease-spring: var(--zc-ease-standard);
-  --color-text-secondary: var(--muted);
-  --color-background-danger: var(--zc-danger-soft);
-  --color-text-danger: var(--zc-danger);
 }
 
 :root.dark {
   color-scheme: dark;
   color: var(--zc-text-primary);
   background: var(--zc-canvas);
-  --inset: inset 0 1px 1px rgba(255, 255, 255, 0.08);
 }
 
 [data-density="default"] {
@@ -88,8 +59,8 @@ body {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: var(--bg);
-  color: var(--ink);
+  background: var(--zc-canvas);
+  color: var(--zc-text-primary);
 }
 
 /* Clip the native canvas and its portalled backdrops together. The outer
@@ -186,7 +157,7 @@ button:focus-visible,
 input:focus-visible,
 select:focus-visible,
 textarea:focus-visible {
-  outline: 2px solid var(--zc-focus-ring);
+  outline: 2px solid var(--zc-focus);
   outline-offset: 2px;
 }
 

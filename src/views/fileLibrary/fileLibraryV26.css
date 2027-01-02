@@ -176,7 +176,6 @@
 
 .file-library-workspace .file-library-navigation-item,
 .file-library-workspace .file-library-navigation-location-button,
-.file-library-workspace .file-library-navigation-close,
 .file-library-workspace .file-library-navigation-group-toggle {
   min-height: 32px;
   border: 0;
@@ -190,8 +189,7 @@
 
 .file-library-workspace .file-library-navigation-group-toggle:hover,
 .file-library-workspace .file-library-navigation-item:hover,
-.file-library-workspace .file-library-navigation-location-button:hover:not(:disabled),
-.file-library-workspace .file-library-navigation-close:hover {
+.file-library-workspace .file-library-navigation-location-button:hover:not(:disabled) {
   border-color: transparent;
   background: var(--zc-surface-hover);
   color: var(--zc-text-primary);
@@ -206,7 +204,6 @@
 
 .file-library-workspace .file-library-navigation-item:focus-visible,
 .file-library-workspace .file-library-navigation-location-button:focus-visible,
-.file-library-workspace .file-library-navigation-close:focus-visible,
 .file-library-workspace .file-library-navigation-group-toggle:focus-visible {
   outline: 0;
   background: var(--zc-focus-soft);
@@ -219,7 +216,7 @@
 }
 
 .file-library-workspace .file-library-navigation-list [role="treeitem"]:focus-visible {
-  outline: 2px solid var(--zc-focus-ring);
+  outline: 2px solid var(--zc-focus);
   outline-offset: 2px;
 }
 

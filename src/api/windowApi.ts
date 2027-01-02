@@ -119,5 +119,3 @@ export const windowApi = {
     return listenTo("main-window-close-requested", handler);
   }
 };
-
-export type WindowApi = typeof windowApi;

@@ -70,7 +70,7 @@ export function AutomationRuleList({ rules, activeId, busyRuleIds, toggleErrorId
               onClick={() => onSelect(rule)}
             >
               <strong className="block truncate text-sm">{rule.name}</strong>
-              <span className="mt-1 block truncate text-xs text-[var(--muted)]">{ruleConditionSummary(rule, t)}</span>
+              <span className="mt-1 block truncate text-xs text-[var(--zc-text-secondary)]">{ruleConditionSummary(rule, t)}</span>
               {toggleErrorIds.has(rule.id) && <span className="mt-1 block text-xs text-[var(--zc-danger-text)]" role="alert">{t("automationToggleFailed")}</span>}
             </button>
             <span className="hidden truncate text-xs text-[var(--zc-text-secondary)] sm:block" title={t("automationTriggerHint")}>{t("automationManualTrigger")}</span>

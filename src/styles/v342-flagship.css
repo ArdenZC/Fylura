@@ -807,12 +807,8 @@
   padding: 12px 14px !important;
   gap: 8px !important;
 }
-.file-library-workspace[data-wide-multipane="true"] .browse-start-icon,
 .file-library-workspace[data-wide-multipane="true"] .browse-mode-description {
   display: none;
-}
-.file-library-workspace[data-wide-multipane="true"] .browse-mode-title {
-  font-size: 13.5px;
 }
 .file-library-workspace[data-wide-multipane="true"] .browse-location-grid[data-browse-places="true"] {
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -945,7 +941,7 @@
 [data-organize-plan-shell] [role="tablist"] > button:focus-visible,
 [data-organize-plan-shell] > div > [role="group"] > button:focus-visible {
   outline: none;
-  box-shadow: 0 0 0 2px var(--zc-focus-ring);
+  box-shadow: 0 0 0 2px var(--zc-focus);
 }
 
 /* SegmentedMotion reads offsetLeft/Top before it marks the group ready. */
@@ -1334,8 +1330,7 @@
   gap: 0 !important;
 }
 .zc-shell-body[data-sidebar-mode="rail"] .zc-nav-text,
-.zc-shell-body[data-sidebar-mode="rail"] .zc-nav-badge,
-.zc-shell-body[data-sidebar-mode="rail"] .zc-nav-count {
+.zc-shell-body[data-sidebar-mode="rail"] .zc-nav-badge {
   display: none !important;
 }
 
@@ -1373,7 +1368,6 @@
 }
 
 /* ---- 8.2 Tactile Micro-Press & Single Clean Focus Ring (No Double Box) --- */
-.zc-btn:active:not(:disabled),
 .zc-seg > button:active:not(:disabled),
 .settings-v340-segment:active:not(:disabled),
 .wb-mt-pane-btn:active:not(:disabled),
@@ -1666,13 +1660,11 @@
 }
 
 /* Quick Preview (Space) 浮窗苹果级景深与遮罩层次 */
-.zen-quick-preview-backdrop,
 [data-quick-preview-backdrop] {
   background: rgba(15, 23, 42, 0.22) !important;
   -webkit-backdrop-filter: blur(4px);
   backdrop-filter: blur(4px);
 }
-.zen-quick-preview,
 [data-quick-preview-dialog] {
   border-radius: 14px !important;
   box-shadow:
@@ -1863,35 +1855,6 @@
   color: var(--zc-primary-text);
   background: var(--zc-primary-soft);
 }
-.zc-nav-tag-form {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 6px 4px;
-}
-.zc-nav-tag-form input {
-  flex: 1 1 auto;
-  min-width: 0;
-  height: 25px;
-  padding: 0 7px;
-  border-radius: 6px;
-  border: 1px solid var(--zc-border);
-  background: var(--zc-surface);
-  font-size: 11.5px;
-}
-.zc-nav-tag-form button {
-  display: grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  border-radius: 6px;
-  border: 1px solid var(--zc-divider);
-  background: var(--zc-primary);
-  color: #ffffff;
-}
-.zc-nav-tag-form button:disabled {
-  opacity: 0.45;
-}
 .zc-tag-dot {
   display: inline-block;
   width: 8px;
@@ -2011,38 +1974,6 @@
   flex-direction: column;
   gap: 6px;
 }
-.zc-personal-tags-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-.zc-personal-add-tag-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  height: 22px;
-  padding: 0 7px;
-  border-radius: 6px;
-  border: 1px solid var(--zc-divider);
-  background: var(--zc-surface);
-  color: var(--zc-text-secondary);
-  font-size: 11px;
-  font-weight: 500;
-}
-.zc-personal-add-tag-btn:hover {
-  border-color: var(--zc-primary-border);
-  background: var(--zc-primary-soft);
-  color: var(--zc-primary-text);
-}
-.zc-personal-tag-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-}
-.zc-personal-tag-empty {
-  font-size: 11.5px;
-  color: var(--zc-text-tertiary);
-}
 .zc-personal-tag-chip {
   display: inline-flex;
   align-items: center;
@@ -2080,29 +2011,6 @@
   display: flex;
   flex-direction: column;
   gap: 7px;
-}
-.zc-tag-picker-options {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-.zc-tag-picker-option {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 24px;
-  padding: 0 8px;
-  border-radius: 999px;
-  border: 1px solid var(--zc-divider);
-  background: var(--zc-surface);
-  color: var(--zc-text-secondary);
-  font-size: 11px;
-}
-.zc-tag-picker-option.is-selected {
-  border-color: transparent;
-  background: var(--zc-primary-soft);
-  color: var(--zc-primary-text);
-  font-weight: 550;
 }
 .zc-tag-picker-create {
   display: flex;
@@ -2164,32 +2072,12 @@
   font-weight: 400 !important;
   color: var(--zc-text-tertiary) !important;
 }
-.file-library-context-panel .zc-personal-note-save,
-.zc-personal-note-save {
-  height: 24px !important;
-  min-height: 24px !important;
-  padding: 0 9px !important;
-  border-radius: 6px;
-  border: 1px solid var(--zc-divider);
-  background: var(--zc-surface);
-  color: var(--zc-text-secondary);
-  font-size: 11.5px !important;
-  font-weight: 520 !important;
-}
 .file-library-context-panel details > summary {
   font-size: 12px;
   font-weight: 540;
   color: var(--zc-text-secondary);
   cursor: pointer;
   padding: 2px 0;
-}
-.zc-personal-note-save:not(:disabled):hover {
-  border-color: var(--zc-primary-border);
-  background: var(--zc-primary-soft);
-  color: var(--zc-primary-text);
-}
-.zc-personal-note-save:disabled {
-  opacity: 0.5;
 }
 .zc-inspector-bottom-actions {
   margin-top: 12px;
@@ -2231,24 +2119,12 @@
 }
 
 /* ---- 9.6 Status Bar Green Ready Dot & macOS Finder Native Polish ---------- */
-.fl-status-ready-dot {
-  color: #10b981;
-  font-size: 9px;
-  margin-right: 5px;
-  vertical-align: 1px;
-}
 
 /* macOS 访达侧栏位置：隐藏 Windows 磁盘进度条，呈现单行紧凑 Finder 宗卷样式 */
 .file-library-workspace[data-platform="darwin"] .file-library-device-bar,
 .wb-shared-multi-tree [data-platform="darwin"] .file-library-device-bar,
 .file-library-workspace[data-platform="darwin"] .file-library-device-detail {
   display: none !important;
-}
-.file-library-workspace[data-platform="darwin"] .file-library-device-card {
-  padding: 0 !important;
-  border: 0 !important;
-  background: transparent !important;
-  box-shadow: none !important;
 }
 .file-library-workspace[data-platform="darwin"] .file-library-device-row {
   min-height: 28px !important;
@@ -2286,10 +2162,6 @@
   min-height: 27px;
   font-size: 11px;
   background: color-mix(in srgb, var(--zc-surface-subtle) 55%, var(--zc-surface));
-}
-.fl-status-finder-path {
-  color: var(--zc-text-secondary);
-  font-weight: 500;
 }
 
 /* ============================================================================
@@ -2749,20 +2621,6 @@
 .wb-shared-multi-tree .file-library-navigation-panel > [data-nav-sec="smart"] { order: 7; }
 .wb-shared-multi-tree .file-library-navigation-panel > [data-nav-sec="tags"] { order: 8; }
 .wb-shared-multi-tree .file-library-navigation-panel > [data-nav-sec="managed-locations"] { order: 12; }
-
-.file-library-workspace:not([data-platform="darwin"]) .file-library-device-card,
-.wb-shared-multi-tree .file-library-device-card {
-  padding: 5px 8px !important;
-  gap: 3px !important;
-  border: 0 !important;
-  border-radius: 7px !important;
-  background: transparent !important;
-  box-shadow: none !important;
-}
-.file-library-workspace:not([data-platform="darwin"]) .file-library-device-card:hover,
-.wb-shared-multi-tree .file-library-device-card:hover {
-  background: var(--zc-surface-hover) !important;
-}
 .zc-nav-refresh-btn {
   border: 0;
   background: transparent;
@@ -3092,30 +2950,6 @@
 .zc-quiet-text-btn:hover:not(:disabled) {
   background: var(--zc-surface-hover);
   color: var(--zc-text-primary);
-}
-
-.zc-danger-solid-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 30px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: 8px;
-  background: #a32c3b;
-  color: #ffffff;
-  font-size: 12.5px;
-  font-weight: 540;
-  cursor: pointer;
-  box-shadow: 0 1px 2px rgba(163, 44, 59, 0.22);
-  transition: filter 120ms ease, transform 90ms ease;
-}
-.zc-danger-solid-btn:hover:not(:disabled) {
-  filter: brightness(1.06);
-}
-.zc-danger-solid-btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
 }
 
 .zc-spot-ext-icon.is-neutral,

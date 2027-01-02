@@ -65,5 +65,3 @@ export const contentApi = {
     return invokeCommand("understand_content_artifacts", { request });
   }
 };
-
-export type ContentApi = typeof contentApi;

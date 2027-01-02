@@ -3351,7 +3351,7 @@ fn fl24_folder_safe_trash_restores_from_journal_and_preserves_hash() {
 
 #[test]
 fn fl24_legacy_safe_trash_path_restores_after_database_reopen() {
-    let f = Fixture::new();
+    let mut f = Fixture::new();
     let runtime = runtime(&f);
     let folder = f.root.join("legacy-trash-folder");
     let payload = folder.join("nested").join("content.bin");
@@ -3394,22 +3394,21 @@ fn fl24_legacy_safe_trash_path_restores_after_database_reopen() {
         )
         .unwrap();
     runtime.dispose();
-
-    let reopened = Database::open(f.root.join("fixture.sqlite3")).unwrap();
-    let history = reopened
-        .get_restorable_operation_logs_by_ids(std::slice::from_ref(&moved.logs[0].id))
-        .unwrap();
+    drop(runtime);
+    drop(f.db);
+    f.db = Database::open(f.root.join("fixture.sqlite3")).unwrap();
+    let history =
+        f.db.get_restorable_operation_logs_by_ids(std::slice::from_ref(&moved.logs[0].id))
+            .unwrap();
     assert_eq!(history[0].path_after, historical_trash_path);
     let restored =
-        restore_moves_with_persistence(&reopened, RestoreMovesRequest { logs: history }).unwrap();
+        restore_moves_with_persistence(&f.db, RestoreMovesRequest { logs: history }).unwrap();
     assert_eq!(restored.logs[0].restore_status, "restored");
     assert_eq!(fixture_file_hash(&payload), expected_hash);
     assert_eq!(
         fs::read(&payload).unwrap(),
         b"legacy Safe Trash restore fixture"
     );
-    drop(runtime);
-    drop(reopened);
     f.finish();
 }
 

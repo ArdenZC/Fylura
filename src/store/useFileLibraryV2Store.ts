@@ -120,9 +120,123 @@ function selectionMembership(ids: readonly string[]): ReadonlySet<string> {
 let projectionSerial = 0;
 
 /** Each pane owns a projection over the same backend Query V2 contracts. */
+// Catalogs are window-wide SQLite projections. A pane owns its query,
+// active view and selection. Join simultaneous reads and repeat only when
+// a local mutation overtook the response.
+function catalogReads() {
+  let revision = 0;
+  let reading: Promise<void> | undefined;
+  return {
+    invalidate() { revision++; },
+    load<T>(read: () => Promise<T>, status: (patch: {isLoading: boolean; error: string | null}) => void, publish: (data: T) => void) {
+      if (reading) return reading;
+      status({ isLoading: true, error: null });
+      reading = Promise.resolve().then(async () => {
+        for (;;) {
+          const expected = revision;
+          try {
+            const data = await read();
+            if (revision !== expected) continue;
+            publish(data);
+            status({ isLoading: false, error: null });
+          } catch (error) {
+            if (revision !== expected) continue;
+            status({ isLoading: false, error: readableError(error) });
+          }
+          return;
+        }
+      }).finally(() => { reading = undefined; });
+      return reading;
+    }
+  };
+}
+
+const tagReads = catalogReads();
+const viewReads = catalogReads();
+
+interface TagState {
+  tags: UserTag[];
+  isLoading: boolean;
+  error: string | null;
+  load: () => Promise<void>;
+  create: (request: CreateUserTagRequest) => Promise<UserTag>;
+  update: (request: UpdateUserTagRequest) => Promise<UserTag>;
+  remove: (request: DeleteUserTagRequest) => Promise<boolean>;
+  mutate: (request: MutateFileUserTagsRequest) => Promise<MutateFileUserTagsResult>;
+}
+
+const sharedTags = create<TagState>((set, get) => ({
+  tags: [],
+  isLoading: false,
+  error: null,
+  load: () => tagReads.load(() => tauriApi.listUserTags(), set, (tags) => set({ tags })),
+  create: async (request) => {
+    const tag = await tauriApi.createUserTag(request);
+    tagReads.invalidate();
+    set({ tags: [...get().tags.filter(item => item.id !== tag.id), tag].sort(compareTags) });
+    return tag;
+  },
+  update: async (request) => {
+    const tag = await tauriApi.updateUserTag(request);
+    tagReads.invalidate();
+    set({ tags: get().tags.map((item) => item.id === tag.id ? tag : item).sort(compareTags) });
+    return tag;
+  },
+  remove: async (request) => {
+    const removed = await tauriApi.deleteUserTag(request);
+    if (removed) tagReads.invalidate();
+    if (removed) set({ tags: get().tags.filter((tag) => tag.id !== request.id) });
+    return removed;
+  },
+  mutate: async (request) => {
+    const result = await tauriApi.mutateFileUserTags(request);
+    tagReads.invalidate();
+    await get().load();
+    return result;
+  }
+}));
+
+interface SavedViewState {
+  views: LibrarySavedView[];
+  isLoading: boolean;
+  error: string | null;
+  load: () => Promise<void>;
+  create: (request: CreateLibrarySavedViewRequest) => Promise<LibrarySavedView>;
+  update: (request: UpdateLibrarySavedViewRequest) => Promise<LibrarySavedView>;
+  remove: (request: DeleteLibrarySavedViewRequest) => Promise<boolean>;
+}
+
+const sharedViews = create<SavedViewState>((set, get) => ({
+  views: [],
+  isLoading: false,
+  error: null,
+  load: () => viewReads.load(() => tauriApi.listLibrarySavedViews(), set, (views) => set({ views })),
+  create: async (request) => {
+    const view = await tauriApi.createLibrarySavedView(request);
+    viewReads.invalidate();
+    set({ views: [...get().views.filter(item => item.id !== view.id), view].sort(compareSavedViews) });
+    return view;
+  },
+  update: async (request) => {
+    const view = await tauriApi.updateLibrarySavedView(request);
+    viewReads.invalidate();
+    set({ views: get().views.map((item) => item.id === view.id ? view : item).sort(compareSavedViews) });
+    return view;
+  },
+  remove: async (request) => {
+    const removed = await tauriApi.deleteLibrarySavedView(request);
+    if (removed) viewReads.invalidate();
+    if (removed) set({ views: get().views.filter((view) => view.id !== request.id) });
+    return removed;
+  }
+}));
+
+
 export function createFileLibraryProjection() {
   const projectionId = ++projectionSerial;
   interface QueryState {
+    activeViewId: string | null;
+    setActiveViewId: (id: string | null) => void;
     spec: FileQuerySpecV2;
     fingerprint: string | null;
     snapshotRevision: number | null;
@@ -133,6 +247,8 @@ export function createFileLibraryProjection() {
   }
 
   const useFileLibraryQueryStore = create<QueryState>((set) => ({
+    activeViewId: null,
+    setActiveViewId: (activeViewId) => set({ activeViewId }),
     spec: cloneFileQuerySpec(defaultFileLibraryQuerySpec),
     fingerprint: null,
     snapshotRevision: null,
@@ -503,96 +619,7 @@ export function createFileLibraryProjection() {
     await Promise.all([useFileLibraryResultStore.getState().refresh(), detail]);
   }
 
-  interface TagState {
-    tags: UserTag[];
-    isLoading: boolean;
-    error: string | null;
-    load: () => Promise<void>;
-    create: (request: CreateUserTagRequest) => Promise<UserTag>;
-    update: (request: UpdateUserTagRequest) => Promise<UserTag>;
-    remove: (request: DeleteUserTagRequest) => Promise<boolean>;
-    mutate: (request: MutateFileUserTagsRequest) => Promise<MutateFileUserTagsResult>;
-  }
-
-  const useFileLibraryTagStore = create<TagState>((set, get) => ({
-    tags: [],
-    isLoading: false,
-    error: null,
-    load: async () => {
-      set({ isLoading: true, error: null });
-      try {
-        set({ tags: await tauriApi.listUserTags(), isLoading: false });
-      } catch (error) {
-        set({ isLoading: false, error: readableError(error) });
-      }
-    },
-    create: async (request) => {
-      const tag = await tauriApi.createUserTag(request);
-      set({ tags: [...get().tags, tag].sort(compareTags) });
-      return tag;
-    },
-    update: async (request) => {
-      const tag = await tauriApi.updateUserTag(request);
-      set({ tags: get().tags.map((item) => item.id === tag.id ? tag : item).sort(compareTags) });
-      return tag;
-    },
-    remove: async (request) => {
-      const removed = await tauriApi.deleteUserTag(request);
-      if (removed) set({ tags: get().tags.filter((tag) => tag.id !== request.id) });
-      return removed;
-    },
-    mutate: async (request) => {
-      const result = await tauriApi.mutateFileUserTags(request);
-      await get().load();
-      return result;
-    }
-  }));
-
-  interface SavedViewState {
-    views: LibrarySavedView[];
-    activeViewId: string | null;
-    isLoading: boolean;
-    error: string | null;
-    load: () => Promise<void>;
-    create: (request: CreateLibrarySavedViewRequest) => Promise<LibrarySavedView>;
-    update: (request: UpdateLibrarySavedViewRequest) => Promise<LibrarySavedView>;
-    remove: (request: DeleteLibrarySavedViewRequest) => Promise<boolean>;
-    setActiveViewId: (id: string | null) => void;
-  }
-
-  const useFileLibrarySavedViewStore = create<SavedViewState>((set, get) => ({
-    views: [],
-    activeViewId: null,
-    isLoading: false,
-    error: null,
-    load: async () => {
-      set({ isLoading: true, error: null });
-      try {
-        set({ views: await tauriApi.listLibrarySavedViews(), isLoading: false });
-      } catch (error) {
-        set({ isLoading: false, error: readableError(error) });
-      }
-    },
-    create: async (request) => {
-      const view = await tauriApi.createLibrarySavedView(request);
-      set({ views: [...get().views, view].sort(compareSavedViews), activeViewId: view.id });
-      return view;
-    },
-    update: async (request) => {
-      const view = await tauriApi.updateLibrarySavedView(request);
-      set({ views: get().views.map((item) => item.id === view.id ? view : item).sort(compareSavedViews) });
-      return view;
-    },
-    remove: async (request) => {
-      const removed = await tauriApi.deleteLibrarySavedView(request);
-      if (removed) set({ views: get().views.filter((view) => view.id !== request.id), activeViewId: get().activeViewId === request.id ? null : get().activeViewId });
-      return removed;
-    },
-    setActiveViewId: (activeViewId) => set({ activeViewId })
-  }));
-
-
-  return { useFileLibraryQueryStore, useFileLibraryResultStore, useFileLibrarySelectionStore, useFileLibraryInspectorStore, useFileLibraryTagStore, useFileLibrarySavedViewStore, refreshManagedFileLibraryProjection };
+  return { useFileLibraryQueryStore, useFileLibraryResultStore, useFileLibrarySelectionStore, useFileLibraryInspectorStore, useFileLibraryTagStore: sharedTags, useFileLibrarySavedViewStore: sharedViews, refreshManagedFileLibraryProjection };
 }
 
 export const defaultFileLibraryProjection = createFileLibraryProjection();

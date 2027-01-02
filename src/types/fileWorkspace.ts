@@ -534,17 +534,6 @@ export type PreviewRepresentation =
       token: string;
     };
 
-export type PreviewProviderErrorCode =
-  | "unsupported"
-  | "failed"
-  | "timeout"
-  | "corrupt_source"
-  | "source_unavailable"
-  | "materialization_required"
-  | "permission_denied"
-  | "identity_changed"
-  | "cancelled";
-
 export type PreviewRecoverableProviderErrorCode =
   | "unsupported"
   | "failed"

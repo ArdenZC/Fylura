@@ -8,6 +8,7 @@ import type {
 export type Media = Extract<PreviewRepresentation, { family: "media" }>;
 export type RequestAsset = (request: PreviewAssetRequest) => Promise<PreviewAssetArtifact>;
 export const CHUNK = 1024 * 1024;
+export const MAX_INLINE_MEDIA_BYTES = 16 * CHUNK;
 
 // Never build a file:// URL or expose a source path to a decoder. A media URL
 // is just the same session-bound request sent over the streaming transport.
@@ -26,7 +27,7 @@ export async function mediaBlob(
   request: RequestAsset,
   signal: AbortSignal
 ) {
-  if (media.lengthBytes > 16 * CHUNK) throw new Error("media_blob_limit");
+  if (media.lengthBytes > MAX_INLINE_MEDIA_BYTES) throw new Error("media_blob_limit");
   const parts: Uint8Array<ArrayBuffer>[] = [];
   for (let offsetBytes = 0; offsetBytes < media.lengthBytes; offsetBytes += CHUNK) {
     signal.throwIfAborted();

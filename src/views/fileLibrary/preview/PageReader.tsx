@@ -169,7 +169,7 @@ export function PageReader({
           ) : (
             !slot && switchView
           )}
-          {(partial || page?.partial) && <span role="status">{t("previewPartialContent")}</span>}
+          {(partial || page?.partial) && <span role="status">{t(book ? "previewBookPartial" : "previewPartialContent")}</span>}
         </div>
       )}
       <PageImages.Provider value={urls}>

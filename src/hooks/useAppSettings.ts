@@ -381,7 +381,7 @@ export function useAppSettings({
       }
     }
 
-    const loadPromise = loadSettings();
+    const loadPromise = Promise.resolve().then(() => cancelled ? null : loadSettings());
     settingsLoadPromiseRef.current = loadPromise;
     void loadPromise.then((loaded) => {
       if (settingsLoadPromiseRef.current === loadPromise) {

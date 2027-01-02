@@ -1,3 +1,5 @@
+import { restorePane } from "../src/views/fileLibrary/workbench/useWorkbenchSession";
+import { serializeWorkspaceRestoreMetadata } from "../src/fileWorkspace/workspaceSession";
 import { describe, expect, it, vi } from "vitest";
 import { currentWorkbenchBrowsePath, FileWorkbenchModel, workbenchTargetKey } from "../src/views/fileLibrary/workbench/workbenchModel";
 import { FileLibraryExperienceController } from "../src/views/fileLibrary/fileLibraryExperience";
@@ -35,6 +37,25 @@ const defer = <T>() => {
 };
 
 describe("U2 independent workspace instances", () => {
+  it("never restores or suspends over a newer handoff while waiting for a hidden pane to resume", async () => {
+    const controller = new FileLibraryExperienceController();
+    const pending = defer<boolean>();
+    vi.spyOn(controller, "resume").mockReturnValueOnce(pending.promise);
+    const restore = vi.spyOn(controller, "restoreBrowse");
+    const suspend = vi.spyOn(controller, "suspend");
+    const saved = { id: "p", path: "C:/prior", restore: serializeWorkspaceRestoreMetadata({
+      kind: "browse", platform: "windows", routingHint: "C:/prior", displayHint: "prior",
+    }) };
+    expect(saved.restore).not.toBeNull();
+    const restoring = restorePane(controller, saved, false, () => false);
+    controller.workspace.session.invalidateRequests();
+    pending.resolve(true);
+    expect(await restoring).toBeNull();
+    expect(restore).not.toHaveBeenCalled();
+    expect(suspend).not.toHaveBeenCalled();
+    await controller.dispose();
+  });
+
   it("does not republish unchanged pane geometry during restoration", async () => {
     const root = new FileLibraryExperienceController();
     const model = new FileWorkbenchModel(root);
@@ -284,6 +305,30 @@ describe("U2 independent workspace instances", () => {
     expect(resolved!.tabs[0]!.panes[0]!.path).toBe("C:/New/Folder");
     await model.dispose();
     await root.dispose();
+  });
+
+  it("shares only the metadata catalog and rejects a pre-write response from another pane", async () => {
+    const a = createFileLibraryProjection(), b = createFileLibraryProjection();
+    a.useFileLibraryQueryStore.getState().setActiveViewId("left");
+    expect(b.useFileLibraryQueryStore.getState().activeViewId).toBeNull();
+    expect(a.useFileLibrarySavedViewStore).toBe(b.useFileLibrarySavedViewStore);
+    const stale = defer<Awaited<ReturnType<typeof tauriApi.listUserTags>>>();
+    const read = vi.spyOn(tauriApi, "listUserTags").mockReturnValueOnce(stale.promise).mockResolvedValue([]);
+    const remove = vi.spyOn(tauriApi, "deleteUserTag").mockResolvedValue(true);
+    try {
+      const first = a.useFileLibraryTagStore.getState().load();
+      const simultaneous = b.useFileLibraryTagStore.getState().load();
+      await Promise.resolve();
+      expect(read).toHaveBeenCalledTimes(1);
+      await a.useFileLibraryTagStore.getState().remove({ id: "gone", expectedRevision: 1, confirm: true, expectedUsageCount: 0 });
+      stale.resolve([]);
+      await Promise.all([first, simultaneous]);
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(b.useFileLibraryTagStore.getState().isLoading).toBe(false);
+    } finally {
+      read.mockRestore();
+      remove.mockRestore();
+    }
   });
 
   it("isolates concurrent Query V2 responses, deferred detail publication and all-matching selection", async () => {

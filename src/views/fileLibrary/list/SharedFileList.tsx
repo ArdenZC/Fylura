@@ -24,7 +24,7 @@ import { observeFileViewport } from "./observeFileViewport";
 import type { BrowseSortSpec } from "../../../types/fileWorkspace";
 import type { Language } from "../../../i18n";
 import type { Translator } from "../../../types/ui";
-import { formatBytesCompact, formatDate, formatRelativeDate } from "../../../utils/format";
+import { formatBytesCompact, formatRelativeDate } from "../../../utils/format";
 import { entryTypeLabel } from "../presentation/entryTypeLabel";
 import { buttonSecondary, cn, virtualSpacer } from "../../../utils/tw";
 import type {
@@ -33,8 +33,11 @@ import type {
   PresentationEntry
 } from "../presentation/contracts";
 import { fileKindToken } from "../presentation/fileKind";
-import type { PresentationInteractionProjection, PresentationSelectionIntent } from "./interactionContracts";
-import { entryClickIntent } from "./interactionAdapters";
+import type { PresentationInteractionProjection } from "./interactionContracts";
+import {
+  useEntryActions, selectInteractionEntry, focusInteractionEntry,
+  isInteractionEntryFocused, isInteractionEntrySelected,
+} from "./useEntryActions";
 import { FileSelectionToggle, PlainSelectionContext } from "./FileSelectionToggle";
 import { resolvePresentationContextMenuTarget } from "./contextMenuTarget";
 import { useBrowseMarqueeSelection } from "./useBrowseMarqueeSelection";
@@ -257,6 +260,7 @@ export function SharedFileList({
   const resizeRef = useRef<{ startX: number; original: number[]; move: (delta: number) => number[] } | null>(null);
   const [columnWidths, setColumnWidths] = useState(readListColumnWidths);
 
+  const actions = useEntryActions(scrollRef, interaction, onActivate, onContextMenu);
   const marquee = useBrowseMarqueeSelection(scrollRef, interaction);
   const loadMoreInFlightRef = useRef(false);
   const typeAheadRef = useRef({ text: "", time: 0 });
@@ -618,18 +622,10 @@ export function SharedFileList({
                   focused={isInteractionEntryFocused(interaction, entry)}
                   language={language}
                   t={t}
-                  style={rowStyle(virtualRow.start, virtualRow.size)}
-                  onEntryClick={(event) => {
-                    const intent = entryClickIntent(entry, event);
-                    if (!intent) return;
-                    scrollRef.current?.focus({ preventScroll: true });
-                    if (intent === "activate") void onActivate?.(entry, event.currentTarget);
-                    else selectInteractionEntry(interaction, entry, virtualRow.index, intent);
-                  }}
-                  onContextMenu={(event) => onContextMenu?.(event, entry, virtualRow.index)}
-                  onActivate={() => {
-                    if (onActivate) void onActivate(entry, scrollRef.current ?? document.body);
-                  }}
+                  start={virtualRow.start}
+                  size={virtualRow.size}
+                  paneId={pane?.id}
+                  actions={actions}
                 />
               );
             })}
@@ -665,10 +661,10 @@ const SharedFileRow = memo(function SharedFileRow({
   focused,
   language,
   t,
-  style,
-  onEntryClick,
-  onContextMenu,
-  onActivate
+  start,
+  size,
+  paneId,
+  actions,
 }: {
   mark?: BrowsePersonalMark;
   entry: PresentationEntry;
@@ -680,12 +676,12 @@ const SharedFileRow = memo(function SharedFileRow({
   focused: boolean;
   language: Language;
   t: Translator;
-  style: React.CSSProperties;
-  onEntryClick: (event: MouseEvent<HTMLDivElement>) => void;
-  onContextMenu: (event: MouseEvent<HTMLDivElement>) => void;
-  onActivate: () => void;
+  start: number;
+  size: number;
+  paneId?: string;
+  actions: ReturnType<typeof useEntryActions>;
 }) {
-  const pane = usePane();
+  const onEntryClick = (event: MouseEvent<HTMLDivElement>) => actions.click(event, entry, index);
   const isDirectory = entry.entryKind === "directory";
   const kindLabel = isDirectory ? t("browseFolder") : t("browseFile");
   const missingLabel = entry.source === "library" && entry.availability === "missing"
@@ -703,14 +699,14 @@ const SharedFileRow = memo(function SharedFileRow({
 
   return (
     <div
-      id={rowDomId(entry, pane?.id)}
+      id={rowDomId(entry, paneId)}
       className={cn(
         "shared-file-list-row",
         selected && "is-selected",
         focused && "is-focused",
         missingLabel && "is-missing"
       )}
-      style={style}
+      style={rowStyle(start, size)}
       data-file-entry-kind={entry.entryKind}
       data-file-entry-name={entry.displayName}
       role="option"
@@ -727,7 +723,7 @@ const SharedFileRow = memo(function SharedFileRow({
       data-browse-entry-kind={entry.source === "browse" ? entry.entryKind : undefined}
       onClick={onEntryClick}
       onDoubleClick={onEntryClick}
-      onContextMenu={onContextMenu}
+      onContextMenu={event => actions.menu(event, entry, index)}
     >
       <FileSelectionToggle selected={selected} />
       <span className="shared-file-list-name">
@@ -773,7 +769,7 @@ const SharedFileRow = memo(function SharedFileRow({
           aria-label={`${t("browseOpenFolder")}: ${entry.displayName}`}
           onClick={(event) => {
             event.stopPropagation();
-            if (event.detail <= 1) onActivate();
+            if (event.detail <= 1) actions.activate(entry, index);
           }}
         >
           <FolderOpen size={15} aria-hidden="true" />
@@ -782,49 +778,6 @@ const SharedFileRow = memo(function SharedFileRow({
     </div>
   );
 });
-
-function selectInteractionEntry(
-  interaction: PresentationInteractionProjection,
-  entry: PresentationEntry,
-  index: number,
-  intent: PresentationSelectionIntent
-) {
-  if (interaction.source === "library" && entry.source === "library") {
-    interaction.actions.select(entry, index, intent);
-  } else if (interaction.source === "browse" && entry.source === "browse") {
-    interaction.actions.select(entry, index, intent);
-  }
-}
-
-function focusInteractionEntry(
-  interaction: PresentationInteractionProjection,
-  entry: PresentationEntry,
-  index: number
-) {
-  if (interaction.source === "library" && entry.source === "library") {
-    interaction.actions.focus(entry, index);
-  } else if (interaction.source === "browse" && entry.source === "browse") {
-    interaction.actions.focus(entry, index);
-  }
-}
-
-function isInteractionEntrySelected(
-  interaction: PresentationInteractionProjection,
-  entry: PresentationEntry
-) {
-  if (interaction.source === "library" && entry.source === "library") return interaction.isSelected(entry);
-  if (interaction.source === "browse" && entry.source === "browse") return interaction.isSelected(entry);
-  return false;
-}
-
-function isInteractionEntryFocused(
-  interaction: PresentationInteractionProjection,
-  entry: PresentationEntry
-) {
-  if (interaction.source === "library" && entry.source === "library") return interaction.isFocused(entry);
-  if (interaction.source === "browse" && entry.source === "browse") return interaction.isFocused(entry);
-  return false;
-}
 
 export function nextNavigationIndex(
   key: string,

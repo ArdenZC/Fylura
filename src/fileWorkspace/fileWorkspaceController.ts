@@ -130,6 +130,9 @@ export class FileWorkspaceController {
    * One Preview host can receive several overlapping create/switch/start
    * requests; only the latest internal host generation may update previewsValue.
    */
+  // A repeated mount may request the same immutable image while its first
+  // read is pending. Range decoders own their buffers and must not share them.
+  private pendingImages = new WeakMap<PreviewPublication, Promise<PreviewAssetArtifact>>();
   private previewPublications = new Map<string, PreviewPublication>();
   /** One latest logical publication per Preview host authority. */
   private latestPreviewPublications = new Map<PreviewHostKind, PreviewPublication>();
@@ -652,10 +655,30 @@ export class FileWorkspaceController {
 
   /** Retrieves one current Preview asset through the exact opaque tuple. */
   async requestPreviewAsset(request: PreviewAssetRequest): Promise<PreviewAssetArtifact> {
-    if (this.suspendedValue || this.session.disposed || !this.ownedPreviewIds.has(request.previewId)) {
-      throw new Error("preview_asset_unavailable");
+    const { previewId, requestId, sourceVersion, assetToken } = request;
+    const publication = this.previewPublications.get(previewId);
+    const valid = () => {
+      const current = this.previewPublications.get(previewId);
+      const snapshot = this.previewsValue.get(previewId);
+      return !this.suspendedValue && !this.session.disposed && this.ownedPreviewIds.has(previewId)
+        && publication && samePreviewGeneration(current, publication) && this.isLatestPreviewPublication(publication)
+        && current?.requestId === requestId && snapshot?.requestId === requestId
+        && (snapshot.sourceVersion ?? snapshot.representation?.sourceVersion) === sourceVersion
+        && snapshot.state !== "cancelled" && snapshot.state !== "disposed" && snapshot.state !== "failed";
+    };
+    if (!publication || !valid()) throw new Error("preview_asset_unavailable");
+    const representation = this.previewsValue.get(previewId)?.representation?.representation;
+    const image = representation?.family === "image" && representation.assetToken === assetToken
+      && request.offsetBytes === undefined && request.maxBytes === undefined;
+    const pending = (image && this.pendingImages.get(publication)) || this.api.previewAssetRequest(request);
+    if (image) this.pendingImages.set(publication, pending);
+    try {
+      const asset = await pending;
+      if (!valid()) throw new Error("preview_asset_unavailable");
+      return asset;
+    } finally {
+      if (image && this.pendingImages.get(publication) === pending) this.pendingImages.delete(publication);
     }
-    return this.api.previewAssetRequest(request);
   }
 
   async switchPreviewSource(request: PreviewSwitchSourceRequest): Promise<PreviewSnapshot | null> {

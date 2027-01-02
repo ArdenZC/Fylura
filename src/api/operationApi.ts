@@ -135,5 +135,3 @@ export const operationApi = {
     return listenTo("operation-progress", handler);
   }
 };
-
-export type OperationApi = typeof operationApi;

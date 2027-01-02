@@ -60,13 +60,6 @@
   z-index: 1;
 }
 
-.zc-ambient-mesh {
-  position: absolute;
-  inset: 0;
-  z-index: 0;
-  pointer-events: none;
-}
-
 /* ------------------------------------------------------------- titlebar */
 
 #app-shell-content.zc-shell {
@@ -250,17 +243,6 @@
   line-height: 1.2;
 }
 
-.zc-titlebar-mark {
-  display: grid;
-  flex: none;
-  place-items: center;
-}
-
-.zc-titlebar-mark > * {
-  width: 20px;
-  height: 20px;
-}
-
 .zc-titlebar-crumb strong {
   flex: none;
   color: var(--zc-text-primary);
@@ -324,8 +306,7 @@
 }
 
 /* Shortcut hints are plain text: no keycap, no border, no fill (§6). */
-.zc-titlebar-search > kbd,
-.zc-shortcut-hint {
+.zc-titlebar-search > kbd {
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -525,13 +506,6 @@
     opacity 110ms var(--zc-ease-standard);
 }
 
-.zc-nav-count {
-  margin-left: auto;
-  color: var(--zc-text-tertiary);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-}
-
 .zc-nav-badge {
   margin-left: auto;
   display: inline-flex;
@@ -640,14 +614,6 @@
   opacity: 0;
 }
 
-/* The count collapses with the label instead of disappearing in one frame. */
-.zc-shell-body[data-sidebar-mode="rail"] .zc-nav-count {
-  max-width: 0;
-  overflow: hidden;
-  opacity: 0;
-  transition: max-width var(--zc-dur-panel) var(--zc-spring-smooth), opacity 110ms var(--zc-ease-standard);
-}
-
 .zc-shell-body[data-sidebar-mode="rail"] .zc-nav-group {
   gap: 4px;
 }
@@ -749,156 +715,6 @@
 
 /* ------------------------------------------------------- shared primitives */
 
-.zc-panel {
-  border-radius: var(--zc-radius-panel);
-  background: var(--zc-surface);
-  box-shadow: var(--zc-card-ring);
-}
-
-.zc-card {
-  border-radius: var(--zc-radius-row);
-  background: var(--zc-surface);
-  box-shadow: var(--zc-card-ring);
-}
-
-/* One filled button per screen; everything else is outline or quiet. */
-.zc-btn {
-  display: inline-flex;
-  height: 36px;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  border: 1px solid transparent;
-  border-radius: var(--zc-radius-field);
-  padding: 0 14px;
-  font-size: 12.5px;
-  font-weight: 540;
-  white-space: nowrap;
-  transition: background-color var(--zc-duration-fast) var(--zc-ease-standard),
-    border-color var(--zc-duration-fast) var(--zc-ease-standard),
-    color var(--zc-duration-fast) var(--zc-ease-standard);
-}
-
-.zc-btn:disabled {
-  cursor: not-allowed;
-  opacity: 0.38;
-}
-
-.zc-btn[data-variant="primary"] {
-  border-color: rgba(8, 84, 168, 0.5);
-  background: linear-gradient(180deg, #2f98fe, #1275e0);
-  color: #ffffff;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28);
-}
-
-.zc-btn[data-variant="primary"]:hover:not(:disabled) {
-  background: linear-gradient(180deg, #2691fb, #0a63c6);
-}
-
-.zc-btn[data-variant="secondary"] {
-  border-color: var(--zc-border);
-  background: var(--zc-surface);
-  color: var(--zc-text-secondary);
-}
-
-.zc-btn[data-variant="secondary"]:hover:not(:disabled) {
-  border-color: var(--zc-border-strong);
-  background: var(--zc-surface-hover);
-  color: var(--zc-text-primary);
-}
-
-.zc-btn[data-variant="quiet"] {
-  background: transparent;
-  color: var(--zc-text-secondary);
-}
-
-.zc-btn[data-variant="quiet"]:hover:not(:disabled) {
-  background: var(--zc-surface-hover);
-  color: var(--zc-text-primary);
-}
-
-.zc-icon-btn {
-  display: grid;
-  width: 32px;
-  height: 32px;
-  flex: none;
-  place-items: center;
-  border: 0;
-  border-radius: var(--zc-radius-control);
-  background: transparent;
-  color: var(--zc-text-secondary);
-  transition: background-color var(--zc-duration-fast) var(--zc-ease-standard),
-    color var(--zc-duration-fast) var(--zc-ease-standard);
-}
-
-.zc-icon-btn:hover:not(:disabled) {
-  background: var(--zc-surface-hover);
-  color: var(--zc-text-primary);
-}
-
-.zc-icon-btn[aria-pressed="true"],
-.zc-icon-btn[aria-expanded="true"] {
-  background: var(--zc-primary-soft);
-  color: var(--zc-primary-text);
-}
-
-.zc-icon-btn:disabled {
-  cursor: not-allowed;
-  opacity: 0.38;
-}
-
-.zc-icon-btn[data-size="sm"] {
-  width: 28px;
-  height: 28px;
-}
-
-/* Command strip: only the primary action carries a fill (§9.14). */
-.zc-command-strip {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.zc-command-button {
-  display: inline-flex;
-  height: 30px;
-  align-items: center;
-  gap: 6px;
-  border: 0;
-  border-radius: var(--zc-radius-control);
-  background: transparent;
-  padding: 0 9px;
-  color: var(--zc-text-secondary);
-  font-size: 12.5px;
-  font-weight: 500;
-  white-space: nowrap;
-  transition: background-color var(--zc-duration-fast) var(--zc-ease-standard),
-    color var(--zc-duration-fast) var(--zc-ease-standard);
-}
-
-.zc-command-button > svg {
-  flex: none;
-  opacity: 0.78;
-}
-
-.zc-command-button:hover:not(:disabled) {
-  background: var(--zc-surface-hover);
-  color: var(--zc-text-primary);
-}
-
-.zc-command-button[aria-pressed="true"],
-.zc-command-button[aria-expanded="true"] {
-  background: var(--zc-primary-soft);
-  color: var(--zc-primary-text);
-}
-
-.zc-command-button:disabled {
-  cursor: not-allowed;
-  opacity: 0.38;
-}
-
 .zc-seg {
   display: inline-flex;
   align-items: center;
@@ -934,7 +750,7 @@
   box-shadow: 0 0 0 5px var(--zc-focus-halo);
 }
 
-.zc-app-frame :is(.zc-nav-item, .zc-icon-btn, .zc-titlebar-tool, .zc-titlebar-toggle, .zc-command-button):focus-visible {
+.zc-app-frame :is(.zc-nav-item, .zc-titlebar-tool, .zc-titlebar-toggle):focus-visible {
   outline-width: 1.5px;
   outline-offset: 1px;
   box-shadow: 0 0 0 4px var(--zc-focus-halo);

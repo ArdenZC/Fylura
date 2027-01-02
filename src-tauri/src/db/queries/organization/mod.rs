@@ -3041,20 +3041,44 @@ pub(crate) mod tests {
             )
             .unwrap()
         };
-        assert_eq!(
-            detail().classification_reason,
-            "current semantic organization test fixture"
-        );
+        let query = |purpose: &str| {
+            use crate::db::{FileLibraryScopeV2, FileQueryRequestV2, FileQuerySpecV2};
+            let mut spec = FileQuerySpecV2 {
+                scope: FileLibraryScopeV2::AllEnabledRoots,
+                text: None,
+                filters: Default::default(),
+                sort: Default::default(),
+            };
+            if !purpose.is_empty() {
+                spec.filters.purposes.push(purpose.into());
+            }
+            db.query_file_library_v2(FileQueryRequestV2 {
+                version: 2,
+                request_id: "semantic-inspector".into(),
+                query: spec,
+                page_size: 50,
+                cursor: None,
+            })
+            .unwrap()
+        };
+        let indexed = query("");
+        let summary = &indexed.files[0];
+        let current = detail();
+        assert_eq!(current.purpose, summary.purpose);
+        assert_eq!(current.file_type, summary.file_type);
+        assert_eq!(current.lifecycle, summary.lifecycle);
+        assert_eq!(current.risk, summary.risk);
+        assert_eq!(current.confidence, summary.confidence);
+        let advice = current.organization_advice.unwrap();
+        assert_eq!(advice.reason, "current semantic organization test fixture");
+        assert_eq!(advice.purpose, "Work");
         assert_eq!(
             projection().semantic_explanation.unwrap().reason,
-            detail().classification_reason
+            advice.reason
         );
         conn.execute("UPDATE managed_entries SET enabled=0", [])
             .unwrap();
-        assert_ne!(
-            detail().classification_reason,
-            "current semantic organization test fixture"
-        );
+        assert!(detail().organization_advice.is_none());
         assert!(projection().semantic_explanation.is_none());
         conn.execute("UPDATE managed_entries SET enabled=1", [])
             .unwrap();
@@ -3074,6 +3098,19 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert_eq!(detail().purpose, "Teaching");
+        assert!(detail().organization_advice.is_none());
+        let corrected = query("Teaching");
+        assert!(corrected.snapshot_revision > indexed.snapshot_revision);
+        assert_eq!(corrected.files.len(), 1);
+        assert_eq!(corrected.files[0].purpose, detail().purpose);
+        assert!(query("Work").files.is_empty());
+        let counts = db
+            .get_file_library_selection_summary(crate::db::LibrarySelectionV1::Explicit {
+                file_ids: vec!["file-test".to_string()],
+            })
+            .unwrap();
+        assert_eq!(counts.type_counts[0].file_type, detail().file_type);
+        assert_eq!(counts.count, 1);
         let manual = projection();
         assert!(manual.semantic_explanation.is_none());
         assert_eq!(manual.proposal.name, "corrected.txt");

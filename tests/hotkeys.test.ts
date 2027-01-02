@@ -60,7 +60,7 @@ describe("search hotkeys", () => {
 
   it("registers a new global hotkey before saving it to settings", () => {
     const runtimeProvidersSource = readFileSync(
-      resolve("src/components/AppRuntimeProviders.tsx"),
+      resolve("src/hooks/useRuntimeSettings.ts"),
       "utf8"
     );
     const setSearchHotkey = runtimeProvidersSource.slice(

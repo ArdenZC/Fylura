@@ -1,3 +1,4 @@
+import { fileWorkspaceApi } from "../src/api/fileWorkspaceApi";
 import { defaultFileLibraryQuerySpec } from "../src/store/useFileLibraryV2Store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { tauriApi } from "../src/api/tauriApi";
@@ -32,6 +33,52 @@ describe("tauriApi", () => {
       offset: 0
     });
     apiMocks.listen.mockReset().mockResolvedValue(() => undefined);
+  });
+
+  it("validates binary frame kind, length, metadata and exact subview before decoding", async () => {
+    const frame = (tag: string, metadata: string) => {
+      const encoded = new TextEncoder().encode(metadata);
+      const bytes = new Uint8Array(19 + encoded.length).subarray(3, -1);
+      bytes.set([...new TextEncoder().encode(tag), 1]);
+      const header = new DataView(bytes.buffer, bytes.byteOffset);
+      header.setUint32(5, encoded.length, true);
+      header.setUint32(9, 2, true);
+      bytes.set(encoded, 13);
+      bytes.set([17, 29], 13 + encoded.length);
+      return bytes;
+    };
+    const thumbnail = () => fileWorkspaceApi.thumbnailRequest({
+      requestId: "t", source: { kind: "managed", fileId: "sample" }, variant: "small", workClass: "interactive",
+    });
+    const asset = () => fileWorkspaceApi.previewAssetRequest({
+      previewId: "p", requestId: "r", sourceVersion: "s", assetToken: "a",
+    });
+    const bytes = new Uint8Array([17, 29]);
+    apiMocks.invoke.mockResolvedValueOnce(frame("ZCTH", "缓存"));
+    await expect(thumbnail()).resolves.toEqual({ cacheKey: "缓存", bytes });
+    apiMocks.invoke.mockResolvedValueOnce(frame("ZCAS", "image/png"));
+    await expect(asset()).resolves.toEqual({ mediaType: "image/png", bytes });
+    apiMocks.invoke.mockResolvedValueOnce(frame("ZCAS", "image/png"));
+    await expect(thumbnail()).rejects.toThrow("thumbnail_ipc_payload_invalid");
+    apiMocks.invoke.mockResolvedValueOnce(frame("ZCAS", "x").subarray(0, -1));
+    await expect(asset()).rejects.toThrow("preview_asset_ipc_payload_invalid");
+    apiMocks.invoke.mockResolvedValueOnce(frame("ZCAS", "image/\n"));
+    await expect(asset()).rejects.toThrow("preview_asset_media_type_invalid");
+    const invalid = frame("ZCTH", "x");
+    invalid[13] = 255;
+    apiMocks.invoke.mockResolvedValueOnce(invalid);
+    await expect(thumbnail()).rejects.toThrow("thumbnail_ipc_metadata_invalid");
+  });
+
+  it("rejects unknown wire values and late comparisons after cancellation", async () => {
+    apiMocks.invoke.mockResolvedValueOnce("deleted");
+    await expect(fileWorkspaceApi.compareBasket(["a", "b"])).rejects.toThrow("comparison_result_invalid");
+    const job = new AbortController();
+    apiMocks.invoke.mockResolvedValueOnce("same");
+    const pending = fileWorkspaceApi.compareBasket(["a", "b"], job.signal);
+    job.abort();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(apiMocks.invoke).toHaveBeenLastCalledWith("file_workspace_cancel_compare", expect.any(Object));
   });
 
   it("reads backend runtime capabilities before exposing optional UI", async () => {

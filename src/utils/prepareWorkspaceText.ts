@@ -17,7 +17,7 @@ const libraryRuns: TextRun[] = [
   [12.5, 400, "navStart"],
   [10.5, 400, "browsePlaceAvailable", "fileLibraryNavigationLocationsEmpty"],
   [16, 700, "browseLocationsEmptyTitle"],
-  [11, 500, "navSmartViewsSave", "navManageTags"],
+  [11, 500, "navSmartClear", "navManageTags"],
   sections,
   [12, 500, "navStart", "browseChooseFolder", "browseLocationsRetry", "wbPaneLayoutSingle", "browsePlaceDesktop", "browsePlaceDownloads", "browsePlaceDocuments"],
   headings,

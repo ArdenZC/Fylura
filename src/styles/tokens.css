@@ -65,8 +65,6 @@
   --zc-primary-focus: #0854a8;
   --zc-selection-mark: #1071dc;
   --zc-focus-halo: rgba(69, 75, 83, 0.12);
-  --zc-focus-ring: var(--zc-focus);
-  --zc-focus-ring-soft: var(--zc-focus-soft);
 
   /* ---- Brand ------------------------------------------------------------- */
   --zc-brand-blue: #007aff;
@@ -276,8 +274,6 @@
   --zc-primary-focus: #8cc3ff;
   --zc-selection-mark: #66b0ff;
   --zc-focus-halo: rgba(224, 228, 233, 0.16);
-  --zc-focus-ring: var(--zc-focus);
-  --zc-focus-ring-soft: var(--zc-focus-soft);
 
   /* ---- Brand ------------------------------------------------------------- */
   --zc-brand-canvas: rgba(17, 31, 50, 0.94);

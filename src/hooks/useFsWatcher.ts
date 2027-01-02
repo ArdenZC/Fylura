@@ -95,7 +95,7 @@ export function useFsWatcher({
       // Subscribe before the snapshot so changes during startup are visible.
       await hydrate();
     };
-    void subscribe(0);
+    queueMicrotask(() => { if (!disposed) void subscribe(0); });
 
     return () => {
       disposed = true;

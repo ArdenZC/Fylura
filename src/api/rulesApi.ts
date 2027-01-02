@@ -66,5 +66,3 @@ export const rulesApi = {
     return invokeCommand<ApplyRuleProposalResult>("apply_rule_proposal", { request });
   }
 };
-
-export type RulesApi = typeof rulesApi;

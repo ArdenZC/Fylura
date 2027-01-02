@@ -9,22 +9,35 @@ function currentT() {
   return makeTranslator(useAppStore.getState().language);
 }
 
+let progressListeners: AbortController | undefined;
+
+export function releaseOperationListeners({ get, set }: OperationQueueControllerContext) {
+  progressListeners?.abort();
+  progressListeners = undefined;
+  const previous = get().unlistener;
+  set({ registrationPromise: null, listenersRegistered: false, unlistener: undefined });
+  void previous?.();
+}
+
 export function initializeOperationQueue({ get, set }: OperationQueueControllerContext): Promise<void> {
   if (get().listenersRegistered) return Promise.resolve();
   const registrationPromise = get().registrationPromise;
   if (registrationPromise) return registrationPromise;
 
+  const { signal } = progressListeners = new AbortController();
   const promise = (async () => {
     try {
       await get().loadPersistedOperationLogs();
       const unlistener = await registerListenerGroup([
         () => tauriApi.onOperationProgress((payload) => {
-          if (get().activeOperationKind !== payload.kind) return;
+          if (signal.aborted || get().activeOperationKind !== payload.kind) return;
           set({ operationProgress: payload });
         })
-      ]);
+      ], signal);
+      if (signal.aborted) return void unlistener();
       set({ listenersRegistered: true, registrationPromise: null, unlistener });
     } catch (error) {
+      if (signal.aborted) return;
       set({ registrationPromise: null });
       useAppStore.getState().showError(readableError(error));
     }

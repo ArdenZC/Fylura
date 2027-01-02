@@ -7,11 +7,11 @@ import { ruleActionSummary, ruleConditionSummary, scopeSummary } from "../automa
 import { mutedText, panelSurface } from "../shared/ui";
 
 function InspectorItem({ icon, label, value, hint }: { icon?: ReactNode; label: string; value: string; hint?: string }) {
-  return <div className={cn(contentPanel, "grid content-start gap-1 p-3")}><div className="flex items-center gap-2 text-xs text-[var(--muted)]">{icon}{label}</div><strong className="mt-1 text-sm">{value}</strong>{hint && <span className="text-xs leading-5 text-[var(--muted)]" title={hint}>{hint}</span>}</div>;
+  return <div className={cn(contentPanel, "grid content-start gap-1 p-3")}><div className="flex items-center gap-2 text-xs text-[var(--zc-text-secondary)]">{icon}{label}</div><strong className="mt-1 text-sm">{value}</strong>{hint && <span className="text-xs leading-5 text-[var(--zc-text-secondary)]" title={hint}>{hint}</span>}</div>;
 }
 
 function Availability({ label, available, t }: { label: string; available: boolean; t: Translator }) {
-  return <div className="flex items-center justify-between gap-3 rounded-[var(--zc-radius-control)] border border-[var(--zc-border)] px-3 py-2"><span>{label}</span><span className={available ? "text-[var(--zc-success-text)]" : "text-[var(--muted)]"}>{available ? t("automationAvailable") : t("automationUnavailable")}</span></div>;
+  return <div className="flex items-center justify-between gap-3 rounded-[var(--zc-radius-control)] border border-[var(--zc-border)] px-3 py-2"><span>{label}</span><span className={available ? "text-[var(--zc-success-text)]" : "text-[var(--zc-text-secondary)]"}>{available ? t("automationAvailable") : t("automationUnavailable")}</span></div>;
 }
 
 function formatDate(value: string) {
@@ -46,7 +46,7 @@ export function AutomationRuleInspector({ rule, isNarrow, editRef, onBack, onEdi
       </div>
     </section>
 
-    <section className="grid gap-2 border-t border-[var(--zc-divider)] pt-4"><h3 className="text-sm font-semibold">{t("automationLogic")}</h3><p className="rounded-[var(--zc-radius-field)] bg-[var(--zc-surface-subtle)] p-3 text-sm"><span className="text-[var(--muted)]">{t("automationWhen")}</span> {ruleConditionSummary(rule, t)}<br /><span className="text-[var(--muted)]">{t("automationThen")}</span> {ruleActionSummary(rule, t)}</p></section>
+    <section className="grid gap-2 border-t border-[var(--zc-divider)] pt-4"><h3 className="text-sm font-semibold">{t("automationLogic")}</h3><p className="rounded-[var(--zc-radius-field)] bg-[var(--zc-surface-subtle)] p-3 text-sm"><span className="text-[var(--zc-text-secondary)]">{t("automationWhen")}</span> {ruleConditionSummary(rule, t)}<br /><span className="text-[var(--zc-text-secondary)]">{t("automationThen")}</span> {ruleActionSummary(rule, t)}</p></section>
     <button type="button" className={buttonSecondary} onClick={onOpenReview}><Eye size={16} />{t("automationOpenReview")}</button>
   </section>;
 }

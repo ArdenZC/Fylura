@@ -30,38 +30,24 @@ import { useSettingsContext, useChromeContext, useI18nContext } from "../../../c
 import { playOverlayEnter, playOverlayExit, prefersReducedMotion } from "../../../utils/motion";
 import { useAppStore } from "../../../store/useAppStore";
 import { useWindowsFolderTarget } from "../../../hooks/useWindowsFolderHandoff";
-import { useOperationQueueStore } from "../../../store/useOperationQueueStore";
 import { useFileManagementStore } from "../management/fileManagementStore";
-import type { WorkspacePlatform } from "../../../types/fileWorkspace";
-import type { WorkspaceViewMode } from "../../../fileWorkspace";
 import type { PreviewExperienceController } from "../preview/previewExperienceController";
 import { PaneContext, type PaneContextValue } from "./PaneContext";
-import {
-  navigationTargetFromLibraryRestoreLocator,
-} from "../../../fileWorkspace/workspaceSession";
 import {
   FileWorkbenchModel,
   workbenchTargetKey,
   type WorkbenchPane,
   type WorkbenchTab,
 } from "./workbenchModel";
-import {
-  clearExpandedTreePaths,
-  readExpandedTreePaths,
-  hasWorkbenchToRestore,
-  readPersistedWorkbench,
-  serializeWorkbenchSnapshot,
-  writeExpandedTreePaths,
-  writePersistedWorkbench,
-  type PersistedWorkbenchPane,
-  type PersistedWorkbench,
-} from "./workbenchPersistence";
+import type { WorkspacePlatform } from "../../../types/fileWorkspace";
+import { clearExpandedTreePaths, type PersistedWorkbench } from "./workbenchPersistence";
+import { useWorkbenchSession } from "./useWorkbenchSession";
+import { useWorkbenchMutations } from "./useWorkbenchMutations";
 import type { Translator } from "../../../types/ui";
 import { useWorkbenchDrag } from "./useWorkbenchDrag";
 import { DragNavigatorView } from "./DragNavigator";
 import { NamedWorkspaces } from "./NamedWorkspaces";
 import { useNativeFileDrop } from "./useNativeFileDrop";
-import { fileLibraryPathPlatform, mutationRefreshKey } from "../pathSemantics";
 import "./workbench.css";
 /* v5：文件页复刻层，必须排在工作台与文件库样式之后 */
 import "../../../styles/v5-files.css";
@@ -152,26 +138,15 @@ function WorkbenchSession({
   const { settings } = useSettingsContext();
   const { newTabShortcut, closeTabShortcut } = settings;
   const { language, t } = useI18nContext();
-  const tRef = useRef(t);
-  tRef.current = t;
   const [model] = useState(() => new FileWorkbenchModel(rootController));
   const state = useSyncExternalStore(model.subscribe, model.getSnapshot);
   const root = useRef<HTMLDivElement | null>(null);
   const [capacity, setCapacity] = useState({ columns: 0, twoRows: false });
   const [targets, setTargets] = useState<Record<string, string>>({});
-  const previews = useRef(new Map<string, PreviewExperienceController>());
-  const [mutationEpochs, setMutationEpochs] = useState<Record<string, number>>(
-    {},
-  );
   const [showWorkspaces, setShowWorkspaces] = useState(false);
-  const [restoreErrors, setRestoreErrors] = useState<Record<string, PersistedWorkbenchPane>>({});
-  // A fresh pane can mount visibly and measure its real width on the first
-  // commit. Hidden panes report zero and otherwise need a second layout.
-  const [workspaceReady, setWorkspaceReady] = useState(() => !initial && !hasWorkbenchToRestore());
-  const restoreStarted = useRef(workspaceReady);
-  const workspaceReadyRef = useRef(false);
-  workspaceReadyRef.current = workspaceReady;
-  const pendingDispose = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const { workspaceReady, restoreErrors, capture, updateLocation } =
+    useWorkbenchSession(model, rootController, initial, workspaceActive);
+  const { previews, beforeMutation, afterMutation, mutationEpochs } = useWorkbenchMutations(model);
   const active = state.tabs.find((tab) => tab.id === state.activeTabId)!;
   // Start keeps the last location for Back, so a path change alone cannot update the title.
   const titleOwner = active.panes.find(pane => pane.id === active.activePaneId)!.controller;
@@ -187,219 +162,6 @@ function WorkbenchSession({
   const destinationPane = visiblePanes.find((pane) => pane.id === targets[active.id] && pane.id !== active.activePaneId)
     ?? visiblePanes.find((pane) => pane.id !== active.activePaneId);
 
-  useEffect(() => {
-    if (restoreStarted.current) return;
-    let cancelled = false;
-    const saved = initial ?? readPersistedWorkbench();
-    if (!saved) {
-      restoreStarted.current = true;
-      setWorkspaceReady(true);
-      return () => {
-        cancelled = true;
-      };
-    }
-
-    const restoreWorkspace = async () => {
-      const runtimeTabs: WorkbenchTab[] = [];
-      const treeTransfers: Array<{
-        sourcePaneId: string;
-        runtimePaneId: string;
-        paths: string[];
-      }> = [];
-      for (let tabIndex = 0; tabIndex < saved.tabs.length; tabIndex += 1) {
-        const savedTab = saved.tabs[tabIndex];
-        let runtimeTab =
-          tabIndex === 0 ? model.getSnapshot().tabs[0] : model.newTab();
-        if (!runtimeTab) break;
-        model.setPaneCount(runtimeTab.id, savedTab.panes.length);
-        model.setPaneCount(runtimeTab.id, savedTab.paneCount);
-        model.setLayout(runtimeTab.id, savedTab.layout);
-        model.setSizes(runtimeTab.id, "columnSizes", savedTab.columnSizes);
-        model.setSizes(runtimeTab.id, "rowSizes", savedTab.rowSizes);
-        runtimeTab = model
-          .getSnapshot()
-          .tabs.find((tab) => tab.id === runtimeTab!.id)!;
-        const restoredActivePane = runtimeTab.panes[savedTab.activePaneIndex];
-        if (restoredActivePane) model.activate(runtimeTab.id, restoredActivePane.id);
-        runtimeTabs.push(runtimeTab);
-        savedTab.panes.forEach((savedPane, paneIndex) => {
-          const runtimePane = runtimeTab.panes[paneIndex];
-          if (!runtimePane) return;
-          if (savedPane.path) model.updatePath(runtimePane.id, savedPane.path);
-          if (!initial) treeTransfers.push({
-            sourcePaneId: savedPane.id,
-            runtimePaneId: runtimePane.id,
-            paths: readExpandedTreePaths(savedPane.id),
-          });
-        });
-      }
-      const runtimePaneIds = new Set(
-        runtimeTabs.flatMap((tab) => tab.panes.map((pane) => pane.id)),
-      );
-      treeTransfers.forEach((transfer) =>
-        writeExpandedTreePaths(transfer.runtimePaneId, transfer.paths),
-      );
-      treeTransfers.forEach((transfer) => {
-        if (!runtimePaneIds.has(transfer.sourcePaneId))
-          clearExpandedTreePaths(transfer.sourcePaneId);
-      });
-
-      const restorePane = async (
-        runtimePane: WorkbenchPane,
-        savedPane: PersistedWorkbenchPane,
-        keepActive: boolean,
-      ) => {
-        if (cancelled) return;
-        let ownedEpoch = runtimePane.controller.workspace.session.requestEpoch;
-        try {
-          // Hidden tab/pane providers suspend their controller on mount. Resume
-          // before re-admitting the saved navigation locator; inactive routes
-          // are suspended again after their navigation intent is restored.
-          await runtimePane.controller.resume();
-          if (cancelled) return;
-          if (savedPane.restore?.locator.kind === "browse") {
-            const pendingAdmission = runtimePane.controller.restoreBrowse(
-              savedPane.restore.locator,
-            );
-            // restoreBrowse advances the request epoch synchronously before
-            // awaiting path revalidation.  Record that request so its own
-            // failure remains visible, while a newer user navigation still
-            // suppresses this stale result.
-            ownedEpoch = runtimePane.controller.workspace.session.requestEpoch;
-            const admitted = await pendingAdmission;
-            if (!admitted) throw new Error(tRef.current("wbNavigationFailed"));
-            const presentation = savedPane.restore.presentation;
-            if (presentation?.browseQuery) runtimePane.controller.setBrowseQuery(presentation.browseQuery);
-            if (presentation?.viewMode) runtimePane.controller.setViewMode(presentation.viewMode);
-            if (presentation?.contextOpen !== undefined) runtimePane.controller.setContextOpen(presentation.contextOpen);
-          } else if (savedPane.restore?.locator.kind === "library") {
-            const target = navigationTargetFromLibraryRestoreLocator(
-              savedPane.restore.locator,
-            );
-            const navigated = target && runtimePane.controller.navigate(target);
-            ownedEpoch = runtimePane.controller.workspace.session.requestEpoch;
-            if (!navigated)
-              throw new Error(tRef.current("wbNavigationFailed"));
-          }
-        } catch {
-          if (
-            cancelled ||
-            runtimePane.controller.workspace.session.requestEpoch !== ownedEpoch
-          )
-            return;
-          setRestoreErrors((current) => ({
-            ...current,
-            [runtimePane.id]: savedPane,
-          }));
-        } finally {
-          if (!keepActive) await runtimePane.controller.suspend();
-        }
-      };
-
-      // Re-admit the root controller first, then restore other panes one at a
-      // time. Every Browse route gets fresh backend authority on this launch.
-      const rootSaved = saved.tabs[0]?.panes[0];
-      const rootRuntime = runtimeTabs[0]?.panes[0];
-      if (rootSaved && rootRuntime) {
-        const keepActive = workspaceActive
-          && saved.activeTabIndex === 0
-          && (saved.tabs[0]?.activePaneIndex === 0);
-        await restorePane(rootRuntime, rootSaved, keepActive);
-      }
-      for (let tabIndex = 0; tabIndex < runtimeTabs.length; tabIndex += 1) {
-        for (let paneIndex = 0; paneIndex < runtimeTabs[tabIndex].panes.length; paneIndex += 1) {
-          if (tabIndex === 0 && paneIndex === 0) continue;
-          const runtimePane = runtimeTabs[tabIndex].panes[paneIndex];
-          const savedPane = saved.tabs[tabIndex]?.panes[paneIndex];
-          const savedTab = saved.tabs[tabIndex];
-          const keepActive = workspaceActive
-            && tabIndex === saved.activeTabIndex
-            && (paneIndex === savedTab?.activePaneIndex);
-          if (runtimePane && savedPane) await restorePane(runtimePane, savedPane, keepActive);
-        }
-      }
-      const selectedTab = runtimeTabs[saved.activeTabIndex] ?? runtimeTabs[0];
-      const selectedPane =
-        selectedTab?.panes[saved.tabs[saved.activeTabIndex]?.activePaneIndex ?? 0];
-      if (selectedTab && selectedPane) model.activate(selectedTab.id, selectedPane.id);
-      if (!cancelled) setWorkspaceReady(true);
-    };
-    let started = false;
-    const startTimer = setTimeout(() => {
-      started = true;
-      restoreStarted.current = true;
-      void restoreWorkspace();
-    }, 0);
-    return () => {
-      cancelled = true;
-      clearTimeout(startTimer);
-      if (!started) restoreStarted.current = false;
-    };
-  }, [model]);
-
-  const capture = useCallback(() => {
-    const runtime: WorkspacePlatform | null =
-      platform === "win32" ? "windows" : platform === "darwin" ? "macos" : null;
-    const snapshot = serializeWorkbenchSnapshot(model.getSnapshot(), runtime);
-    // Keep unavailable locations retryable across a restart, until the user
-    // chooses a new location. Never substitute old runtime IDs.
-    for (const tab of snapshot?.tabs ?? []) {
-      for (const pane of tab.panes) {
-        const failed = restoreErrors[pane.id];
-        if (failed && !pane.restore) {
-          pane.path = failed.path;
-          pane.restore = failed.restore;
-        }
-      }
-    }
-    return snapshot;
-  }, [model, platform, restoreErrors]);
-
-  useEffect(() => {
-    if (!workspaceReady) return;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const persistNow = () => {
-      const snapshot = capture();
-      if (snapshot) writePersistedWorkbench(snapshot);
-    };
-    const persist = () => {
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(persistNow, 180);
-    };
-    const flush = () => {
-      if (timer) clearTimeout(timer);
-      persistNow();
-    };
-    const onVisibilityChange = () => {
-      if (document.visibilityState === "hidden") flush();
-    };
-    // A path update also publishes a tabs snapshot. Keep one debounce timer
-    // across those updates instead of flushing localStorage on each snapshot.
-    const listeners = new Map<WorkbenchPane["controller"], () => void>();
-    const syncPanes = () => {
-      const active = new Set(model.getSnapshot().tabs.flatMap(tab => tab.panes.map(pane => pane.controller)));
-      for (const [controller, stop] of listeners) {
-        if (active.has(controller)) continue;
-        stop();
-        listeners.delete(controller);
-      }
-      for (const controller of active) {
-        if (!listeners.has(controller)) listeners.set(controller, controller.subscribe(persist));
-      }
-      persist();
-    };
-    const unsubscribe = model.subscribe(syncPanes);
-    window.addEventListener("pagehide", flush);
-    document.addEventListener("visibilitychange", onVisibilityChange);
-    syncPanes();
-    return () => {
-      flush();
-      window.removeEventListener("pagehide", flush);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-      unsubscribe();
-      listeners.forEach((stop) => stop());
-    };
-  }, [model, capture, workspaceReady]);
   useLayoutEffect(() => {
     if (useFileManagementStore.getState().activePaneId !== active.activePaneId)
       useFileManagementStore.getState().activatePane(active.activePaneId);
@@ -410,7 +172,12 @@ function WorkbenchSession({
   // Basket reads and background pane refreshes do not affect the layout.
   const presetLocked = useFileManagementStore(s => s.transferRunning || !!s.pendingAction || !!s.pendingTransfer);
   useWindowsFolderTarget(titleOwner, workspaceActive && workspaceReady && !transferLocked && !presetLocked, t("wbNavigationFailed"));
-  const transferSource = useFileManagementStore(s => destinationPane?.path ? s.surfaces : null);
+  const hasTransferSelection = useFileManagementStore(store => {
+    if (!destinationPane?.path) return false;
+    const surface = store.surfaces[active.activePaneId]?.read();
+    return !!surface && surface.count !== 0;
+  });
+  const canTransfer = hasTransferSelection && !transferLocked;
   const focus = useCallback(
     (tabId: string, paneId: string) => {
       if (useFileManagementStore.getState().transferOpen) return;
@@ -495,42 +262,6 @@ function WorkbenchSession({
     return () => observer.disconnect();
   }, []);
   useEffect(() => {
-    if (pendingDispose.current) clearTimeout(pendingDispose.current);
-    return () => {
-      pendingDispose.current = setTimeout(() => {
-        void model.dispose();
-      }, 0);
-    };
-  }, [model]);
-  useEffect(() => {
-    let lastSearchSession =
-      rootController.getState().workspace.browse?.initialPage?.sessionId;
-    const unsubscribe = rootController.subscribe((next) => {
-      const admission = next.workspace.browse;
-      if (!workspaceReadyRef.current) return;
-      if (admission?.initialPage && admission.sessionId !== lastSearchSession) {
-        lastSearchSession = admission.sessionId;
-        const tab = model
-          .getSnapshot()
-          .tabs.find((tab) =>
-            tab.panes.some((pane) => pane.controller === rootController),
-          );
-        const rootPane = tab?.panes.find(
-          (pane) => pane.controller === rootController,
-        );
-        if (
-          !tab ||
-          model.getSnapshot().activeTabId !== tab.id ||
-          tab.activePaneId !== rootPane?.id
-        )
-          model.revealRoot();
-      }
-    });
-    return () => {
-      unsubscribe();
-    };
-  }, [model, rootController]);
-  useEffect(() => {
     const key = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229) return;
       const nextPane = matchesFileShortcut(event, "paneShortcut", settings, platform);
@@ -588,54 +319,6 @@ function WorkbenchSession({
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   }, [add, closeTab, focus, model, workspaceActive, newTabShortcut, closeTabShortcut, platform, settings]);
-  const beforeMutation = useCallback(async () => {
-    await Promise.all(
-      [...previews.current.values()].map((preview) =>
-        preview.closeForFileOperation(),
-      ),
-    );
-  }, []);
-  const afterMutation = useCallback(
-    async (directories: string[]) => {
-      // These strings only route projection refresh, never filesystem authorization.
-      const pathPlatform = fileLibraryPathPlatform(platform);
-      const key = (path: string) => mutationRefreshKey(path, pathPlatform);
-      const touched = new Set(directories.map(key).filter((path): path is string => path !== null));
-      const affected = model
-        .getSnapshot()
-        .tabs.flatMap((tab) => tab.panes)
-        .filter(
-          (pane) => {
-            const panePath = key(pane.path);
-            return pane.controller.getState().mode === "library"
-              || (panePath !== null && touched.has(panePath));
-          },
-        );
-      setMutationEpochs((epochs) => {
-        const next = { ...epochs };
-        affected.forEach((pane) => {
-          next[pane.id] = (next[pane.id] ?? 0) + 1;
-        });
-        return next;
-      });
-    },
-    [model, platform],
-  );
-  useEffect(() => useOperationQueueStore.subscribe((state, previous) => {
-    const restoredPaths = state.lastRestoreResult === previous.lastRestoreResult ? []
-      : state.lastRestoreResult.flatMap((log) => log.restore_status === "restored" ? [log.path_before, log.path_after] : []);
-    const cleanupPaths = state.cleanupRestoreResult === previous.cleanupRestoreResult ? []
-      : state.cleanupRestoreResult?.logs.flatMap((log) => log.status === "restored" ? [log.originalPath, log.trashPath] : []) ?? [];
-    const affected = new Set<string>();
-    for (const path of [...restoredPaths, ...cleanupPaths]) {
-      const normalized = path.replaceAll("\\", "/");
-      const separator = normalized.lastIndexOf("/");
-      if (separator >= 0) affected.add(normalized.slice(0, separator + 1));
-    }
-    if (affected.size > 0) void afterMutation([...affected]);
-  }), [afterMutation]);
-  const focusedSurface = transferSource?.[active.activePaneId]?.read();
-  const canTransfer = !!destinationPane?.path && !!focusedSurface && focusedSurface.count !== 0 && !transferLocked;
   const {
     feedback: internalDrop,
     flyout,
@@ -1164,17 +847,7 @@ function WorkbenchSession({
                 activateTarget={() => {
                   if (destinationPane) focus(tab.id, destinationPane.id);
                 }}
-                updateLocation={(path, targetKey) => {
-                  model.updatePath(pane.id, path, targetKey ?? null);
-                  if (path) {
-                    setRestoreErrors((current) => {
-                      if (!current[pane.id]) return current;
-                      const next = { ...current };
-                      delete next[pane.id];
-                      return next;
-                    });
-                  }
-                }}
+                updateLocation={(path, targetKey) => updateLocation(pane.id, path, targetKey)}
                 registerPreview={(preview) => {
                   if (preview) previews.current.set(pane.id, preview);
                   else previews.current.delete(pane.id);

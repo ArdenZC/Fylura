@@ -293,6 +293,12 @@ compatibility contract.
 
 The search capability intentionally contains no settings save, credential, rule write, scan, cleanup, file operation, restore, or debug permission. The runtime check remains defense in depth for mutation commands; capability denial is not treated as the only boundary.
 
+## Phase 5 renderer contracts
+
+The existing managed detail response can carry an optional `organizationAdvice` projection after backend validation. The indexed fields keep their Query V2 meaning. Advice grants no mutation rights. Main continues to pass preview references and transfer tickets to the existing commands. Search Window retains ID-only activation.
+
+Thumbnail and preview asset decoders share bounded frame slicing. Each checks its own framing and errors. The change introduces no new command, grant, fallback to mock on native error or change to the Search Window capability.
+
 ## Search navigation DTO boundary
 
 `activate_search_result` accepts `sessionId`, `expectedRevision`, `view`, `fileId`, and an optional `settingsTarget`. The target is a Rust-deserialized fixed enum (`search-scope`, `global-index`, `appearance`, or `ai`); arbitrary DOM selectors, paths, command IDs, and native commands are rejected. The emitted `search-main-ready-request` and `search-navigate` payloads carry the nonce plus the optional session/revision context and the same fixed target. Both event payloads bind Main generation as well as nonce and Search session/revision. Main requires the current view to match its readiness snapshot. For non-null `fileId`, selected ID, Library selection identity and focused ID must also match; file-less commands ignore unrelated selection projection churn. An illegal fixed target, view/file combination or stale binding fails closed. Main sends `acknowledge_search_navigation` only with the armed fixed binding and an explicit applied/rejected outcome; a positive outcome follows synchronous navigation/selection mutation and mounted React commit. Rust revalidates the original Search session/revision/visible phase after readiness ACK before navigation emission, then waits at most three seconds for the commit ACK and revalidates before scoped hide using the original session/revision. Rejection, timeout, stale Main or changed Search returns an error without hiding Search. Search receives no new permission; the ACK has no Rule, filesystem or navigation-target authority.

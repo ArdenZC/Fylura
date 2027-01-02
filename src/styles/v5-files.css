@@ -154,11 +154,6 @@
 
 /* ------------------------------------------------------------ 目录树密度 */
 
-.file-library-navigation-slot .file-tree-row,
-.file-library-navigation-slot .file-library-tree-row {
-  min-height: 28px;
-}
-
 /* ---------------------------------------------------------- 检查器与状态 */
 
 /* 检查器常驻时，表格与它之间保持一条发丝线，不额外加圆角 */
@@ -167,10 +162,6 @@
 }
 
 /* 状态条 31px（DESIGN-SPEC 7.1 第 16 条） */
-.file-library-workspace ~ .file-library-status-bar,
-.file-library-status-bar {
-  min-height: 31px;
-}
 
 /* ------------------------------------------------------------ 面包屑与工具 */
 
@@ -357,29 +348,6 @@
 }
 
 /* 38px：左侧搜索 340×26，右侧留给计数与筛选（DESIGN-SPEC 7.1 第 3 条） */
-.file-library-workspace .file-library-pane-head {
-  display: flex;
-  min-height: 38px;
-  height: 38px;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 8px;
-  padding: 0 10px;
-  border-bottom: 1px solid var(--zc-divider);
-}
-
-.file-library-workspace .file-library-pane-head > [data-search-field="true"],
-.file-library-workspace .file-library-pane-head > .file-library-command-search-field,
-.file-library-workspace .file-library-pane-head > label {
-  width: 340px;
-  max-width: 100%;
-  min-height: 26px;
-}
-
-.file-library-workspace .file-library-pane-head [data-search-field="true"] input,
-.file-library-workspace .file-library-pane-head input {
-  font-size: 12px;
-}
 
 /* ------------------------------------------------------------ 起始页卡片 */
 
@@ -454,22 +422,6 @@
 }
 
 /* 起始页标题块：34px 图标砖 → 17/600 标题 → 12.5 说明 */
-.browse-start-icon {
-  display: grid;
-  width: 34px;
-  height: 34px;
-  margin-bottom: 12px;
-  place-items: center;
-  border-radius: 9px;
-  background: var(--zc-surface-subtle);
-  color: var(--zc-text-secondary);
-}
-
-.file-library-workspace .browse-mode-title {
-  font-size: 17px;
-  font-weight: 600;
-  letter-spacing: -0.005em;
-}
 
 .file-library-workspace .browse-mode-description {
   margin-top: 4px;
@@ -560,24 +512,6 @@
 }
 
 /* 搜索框：原型的浅底处方块（r8 / 26 高 / 无描边），不是白底输入框 */
-.file-library-workspace .file-library-pane-head [data-search-field="true"] {
-  min-height: 26px;
-  height: 26px;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  background: var(--zc-surface-subtle);
-  box-shadow: none;
-}
-
-.file-library-workspace .file-library-pane-head [data-search-field="true"]:focus-within {
-  border-color: var(--zc-focus);
-  background: var(--zc-surface);
-}
-
-.file-library-workspace .file-library-pane-head [data-search-field="true"] input {
-  height: 24px;
-  font-size: 12px;
-}
 
 /* 卡片内三行不允许被压缩：竖排 flex 的 shrink 会把文字挤成半个字高 */
 .browse-place-button > * {
@@ -643,7 +577,6 @@
 
 /* 树行 28 高 / 12.5 字（DESIGN-SPEC 7.1 第 14 条） */
 .file-library-navigation-slot [role="tree"] > *,
-.file-library-navigation-slot .file-library-tree-row,
 .file-library-navigation-slot .file-library-navigation-list > button {
   min-height: 28px;
 }

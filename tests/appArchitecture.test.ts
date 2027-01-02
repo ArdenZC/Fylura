@@ -141,7 +141,7 @@ describe("app render architecture", () => {
     const runtimeProviders = read("src/components/AppRuntimeProviders.tsx");
     const bootstrapper = runtimeProviders.slice(
       runtimeProviders.indexOf("function StoreRuntimeBootstrapper"),
-      runtimeProviders.indexOf("function arraysEqual")
+      runtimeProviders.length
     );
 
     expect(bootstrapper).not.toContain("libraryPage.files");
@@ -217,14 +217,14 @@ describe("app render architecture", () => {
     const fsWatcher = read("src/hooks/useFsWatcher.ts");
     const bootstrapper = runtimeProviders.slice(
       runtimeProviders.indexOf("function StoreRuntimeBootstrapper"),
-      runtimeProviders.indexOf("function arraysEqual")
+      runtimeProviders.length
     );
     const hotkeyFailureIndex = runtimeProviders.indexOf("tauriApi.onGlobalHotkeyRegistrationFailed");
     const searchNavigateHandler = read("src/hooks/useSearchNavigationHandoff.ts");
     expect(read("src/components/AppShell.tsx")).toContain("{!isSearchMode && <SearchLibraryHandoff continueSearch={continueSearch} />}");
     const hotkeyFailureHandler = runtimeProviders.slice(
       runtimeProviders.lastIndexOf("useEffect", hotkeyFailureIndex),
-      runtimeProviders.indexOf("const setCloseBehavior")
+      runtimeProviders.indexOf("const windowBehavior")
     );
 
     expect(fsWatcher).toContain("enabled?: boolean");
@@ -232,8 +232,10 @@ describe("app render architecture", () => {
     expect(runtimeProviders).toContain("enabled: !isSearchMode");
     expect(runtimeProviders).toContain("<StoreRuntimeBootstrapper enabled={!isSearchMode} scanEnabled={scanEnabled} />");
     expect(bootstrapper).toContain("enabled: boolean");
-    expect(bootstrapper).toContain("if (enabled && scanEnabled) void initializeScanListeners()");
-    expect(bootstrapper).toContain("if (enabled) void initializeOperationQueue()");
+    expect(bootstrapper).toContain("if (!enabled) return");
+    expect(bootstrapper).toContain("if (closed) return");
+    expect(bootstrapper).toContain("if (scanEnabled) void initializeScanListeners()");
+    expect(bootstrapper).toContain("void initializeOperationQueue()");
     expect(searchNavigateHandler).toContain("if (isSearchMode) return");
     expect(hotkeyFailureHandler).toContain("if (isSearchMode) return");
   });
@@ -241,9 +243,10 @@ describe("app render architecture", () => {
   it("gates rule persistence in search mode", () => {
     const runtimeProviders = read("src/components/AppRuntimeProviders.tsx");
     const rulePersistence = read("src/hooks/useRulePersistence.ts");
-    const useRulePersistenceCall = runtimeProviders.slice(
-      runtimeProviders.indexOf("useRulePersistence({"),
-      runtimeProviders.indexOf("useFsWatcher({")
+    expect(runtimeProviders).toContain("useRuntimeRules(t, isSearchMode)");
+    const useRulePersistenceCall = rulePersistence.slice(
+      rulePersistence.indexOf("  useRulePersistence({"),
+      rulePersistence.indexOf("const saveRule")
     );
     const rulePersistenceEffect = rulePersistence.slice(
       rulePersistence.indexOf("useEffect(() => {"),
@@ -259,7 +262,8 @@ describe("app render architecture", () => {
 
   it("reapplies changed rules only from an explicit RulesView action", () => {
     const rulesView = read("src/views/rules/RulesView.tsx");
-    const runtimeProviders = read("src/components/AppRuntimeProviders.tsx");
+    const runtimeProviders = read("src/hooks/useRulePersistence.ts");
+    expect(runtimeProviders).toContain("const saveRule");
     const saveRule = runtimeProviders.slice(
       runtimeProviders.indexOf("const saveRule"),
       runtimeProviders.indexOf("const toggleRuleEnabled")

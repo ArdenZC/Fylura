@@ -162,38 +162,39 @@ pub(in crate::db::queries) fn project_library_detail(
     let Some(row) = super::load_indexed_file_by_id(conn, &detail.id)? else {
         return Ok(());
     };
-    match resolve_current_assessment(conn, &row)? {
+    let resolution = resolve_current_assessment(conn, &row)?;
+    match &resolution {
         AssessmentResolution::Current(assessment) => {
-            let effective = project_assessment(conn, &row, &assessment)?;
-            detail.file_type = effective.file_type;
-            detail.purpose = effective.purpose;
-            detail.lifecycle = effective.lifecycle;
-            detail.context = effective.context;
-            detail.risk = effective.risk_level;
-            detail.requires_review = effective.requires_confirmation;
-            detail.suggested_action = effective.suggested_action;
-            detail.suggested_target_path = effective.suggested_target_path;
-            detail.suggested_name = effective.suggested_name;
-            detail.classification_status = effective.classification_status;
-            detail.classification_reason = effective.classification_reason;
-            detail.confidence = effective.confidence;
-            detail.matched_rules.clear();
+            let effective = project_assessment(conn, &row, assessment)?;
+            detail.organization_advice = Some(crate::db::LibraryOrganizationAdvice {
+                file_type: effective.file_type,
+                purpose: effective.purpose,
+                lifecycle: effective.lifecycle,
+                risk: effective.risk_level,
+                confidence: effective.confidence,
+                reason: effective.classification_reason,
+                action: effective.suggested_action,
+                suggested_name: effective.suggested_name,
+                requires_review: effective.requires_confirmation,
+            });
         }
         AssessmentResolution::User => {
             detail.requires_review = true;
         }
-        AssessmentResolution::Unavailable(_)
-            if has_legacy_ai_classification(&row)
-                || crate::db::has_user_classification(&row.matched_rules) =>
-        {
-            detail.classification_status = "unclassified".into();
-            detail.suggested_action = "Review".into();
-            detail.suggested_target_path.clear();
-            detail.suggested_name.clear();
-            detail.classification_reason.clear();
-            detail.requires_review = true;
-        }
         _ => {}
+    }
+    // Legacy provider strings are historical indexed data. Do not offer
+    // their action as current advice, even if a new analysis is pending.
+    if !matches!(resolution, AssessmentResolution::User)
+        && (has_legacy_ai_classification(&row)
+            || crate::db::has_user_classification(&row.matched_rules))
+    {
+        detail.classification_status = "unclassified".into();
+        detail.suggested_action = "Review".into();
+        detail.suggested_target_path.clear();
+        detail.suggested_name.clear();
+        detail.classification_reason.clear();
+        detail.requires_review = true;
     }
     Ok(())
 }

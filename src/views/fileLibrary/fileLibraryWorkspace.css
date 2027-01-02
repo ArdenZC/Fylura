@@ -128,7 +128,7 @@
 .file-library-mode-button:focus-visible,
 .file-library-context-toggle:focus-visible,
 .file-library-view-switch .file-library-command-button:focus-visible {
-  outline: 2px solid var(--zc-focus-ring);
+  outline: 2px solid var(--zc-focus);
   outline-offset: 2px;
 }
 
@@ -253,8 +253,7 @@
 }
 
 .file-library-navigation-item,
-.file-library-navigation-location-button,
-.file-library-navigation-close {
+.file-library-navigation-location-button {
   display: flex;
   min-width: 0;
   min-height: 34px;
@@ -295,7 +294,7 @@
 }
 
 .file-library-navigation-group-toggle:focus-visible {
-  outline: 2px solid var(--zc-focus-ring);
+  outline: 2px solid var(--zc-focus);
   outline-offset: 2px;
 }
 
@@ -308,8 +307,7 @@
 }
 
 .file-library-navigation-item:hover,
-.file-library-navigation-location-button:hover:not(:disabled),
-.file-library-navigation-close:hover {
+.file-library-navigation-location-button:hover:not(:disabled) {
   border-color: var(--zc-control-border-hover);
   background: var(--zc-surface-hover);
   color: var(--zc-text-primary);
@@ -323,14 +321,13 @@
 }
 
 .file-library-navigation-item:focus-visible,
-.file-library-navigation-location-button:focus-visible,
-.file-library-navigation-close:focus-visible {
-  outline: 2px solid var(--zc-focus-ring);
+.file-library-navigation-location-button:focus-visible {
+  outline: 2px solid var(--zc-focus);
   outline-offset: 2px;
 }
 
 .file-library-navigation-list [role="treeitem"]:focus-visible {
-  outline: 2px solid var(--zc-focus-ring);
+  outline: 2px solid var(--zc-focus);
   outline-offset: 2px;
 }
 
@@ -388,13 +385,6 @@
 .file-library-navigation-footnote {
   border-top: 1px solid var(--zc-divider);
   padding-top: 10px;
-}
-
-.file-library-navigation-close {
-  width: 30px;
-  flex: 0 0 auto;
-  justify-content: center;
-  padding: 0;
 }
 
 .file-library-workspace[data-layout="large"][data-file-library-navigation-open="true"] .file-library-workspace-body {
@@ -508,7 +498,7 @@
 }
 
 .file-library-context-close:focus-visible {
-  outline: 2px solid var(--zc-focus-ring);
+  outline: 2px solid var(--zc-focus);
   outline-offset: 2px;
 }
 
@@ -644,7 +634,7 @@
 .file-library-query-menu > .file-library-command-actions { position: absolute; z-index: 55; right: 0; top: calc(100% + 5px); width: 250px; padding: 12px; border: 1px solid var(--zc-border-strong); border-radius: var(--zc-radius-floating); background: var(--zc-surface-overlay); box-shadow: var(--zc-shadow-menu); }
 .file-library-query-menu [data-browse-query-controls] { display: grid; width: 100%; gap: 8px; }
 .file-library-query-menu [data-browse-query-controls] select { width: 100%; }
-.file-library-query-menu summary:focus-visible { outline: 2px solid var(--zc-focus-ring); outline-offset: 2px; }
+.file-library-query-menu summary:focus-visible { outline: 2px solid var(--zc-focus); outline-offset: 2px; }
 
 .file-library-query-menu:has([data-browse-query-active="true"]) > summary { color: var(--zc-primary); background: var(--zc-surface-selected); }
 

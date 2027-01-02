@@ -1073,10 +1073,10 @@ pub fn cancel_storage_cleanup_scan<R: Runtime>(
     manager: State<'_, AnalysisRunManager>,
 ) -> Result<(), String> {
     require_main_window(&window)?;
-    manager.cancel(job_id.trim());
     let run = db
         .request_analysis_cancellation(job_id.trim())
         .map_err(|error| error.to_string())?;
+    manager.cancel(job_id.trim());
     let _ = app.emit(crate::analysis::ANALYSIS_RUN_UPDATED_EVENT, run);
     Ok(())
 }

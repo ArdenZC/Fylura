@@ -1,10 +1,14 @@
 # Fylura Project Status
 
+2027-01-02 · [Draft #666](https://github.com/ArdenZC/Fylura/pull/666) applies the [targeted Restore, macOS removal and CI follow-up](../remediation/LEGACY_RETIREMENT_PLAN.md#pr-666-targeted-review-and-ci-follow-up) through `402ca6ec` on `codex/p67-integrated`. It started at `632fd8e1`. Current upstream branch tips are [#665](https://github.com/ArdenZC/Fylura/pull/665) at `d1d6a816` and [#664](https://github.com/ArdenZC/Fylura/pull/664) at `4e31bb0c`. The common fixture changes are included separately. Keep Schema 53, the original Journal and all gates. No release or merge approval.
+
+A46 preserves unproven copies for review after restart. A67 confines disposal to a verified private session under the existing macOS Level B boundary. Apple Silicon, portable volumes, the Windows service, standard-user and symlink qualification, power loss and new hosted results remain open under [#487](https://github.com/ArdenZC/Fylura/issues/487). Keep [#637](https://github.com/ArdenZC/Fylura/pull/637) for independent SIGBUS diagnosis. Owner and ChatGPT review pending. RELEASE=NO_GO.
+
+## Earlier candidate snapshots
+
 2027-01-01 · [Phases 6 and 7](../remediation/LEGACY_RETIREMENT_PLAN.md#pre-release-phases-6-and-7) have one integration candidate on `codex/p67-integrated`. Code and regressions at `3fc9cd79` build on [phase 5 Draft #665](https://github.com/ArdenZC/Fylura/pull/665) at `afe24f1d`. Its predecessors are [#664](https://github.com/ArdenZC/Fylura/pull/664) at `f04fe063`, phase 3 at `28738fde` and [#663](https://github.com/ArdenZC/Fylura/pull/663) at `fe38fae3`. The stack uses Schema 53. Master `b8702b58` remains at Schema 52. Check each actual merge before changing the next base.
 
 R-A through R-G cover publication and recovery, index coverage, physical reads, content consent, task ownership, migration and installation. The handoff distinguishes focused fixes, aliases, incomplete evidence and five failing Windows symbolic link fixtures. Hosted checks, installed Windows, physical volumes, cloud, interruption and Apple Silicon qualification remain open under [#487](https://github.com/ArdenZC/Fylura/issues/487). Keep [#637](https://github.com/ArdenZC/Fylura/pull/637) independent for SIGBUS. Owner and ChatGPT review pending. RELEASE=NO_GO.
-
-## Earlier candidate snapshots
 
 2026-12-31 · [Phase 5](../remediation/LEGACY_RETIREMENT_PLAN.md#pre-release-phase-5) code `3513baa4` on `codex/phase5-frontend-remediation` starts at [phase 4 Draft #664](https://github.com/ArdenZC/Fylura/pull/664) `f04fe063`. Its base is phase 3 `codex/phase3-integrated-database` at `28738fde`. [Phase 2 Draft #663](https://github.com/ArdenZC/Fylura/pull/663) at `fe38fae3` targets master `b8702b58`, which includes #662. The stack incorporates the handle identity, preview fixture and browser comparison repairs. Reconcile the actual #663 merge before opening phase 3 against master. Recheck each subsequent base after its predecessor merges.
 

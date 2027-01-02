@@ -692,11 +692,11 @@ fn atomic_move_noreplace_with_claim_path_and_observer_uncoordinated(
                 if expected_target_parent.is_none()
                     && matches!(error, SourceClaimError::AtomicSourceBindingUnsupported)
                 {
-                    let fallback_parent = VerifiedDirectory::open_existing(&target_parent_path)
-                        .map_err(map_directory_error)?;
-                    if fallback_parent.identity() != &target_parent_identity {
-                        return Err(AtomicMoveError::TargetParentIdentityChanged);
-                    }
+                    let fallback_parent = reopen_copy_fallback_parent(
+                        &mut claim,
+                        &target_parent_path,
+                        &target_parent_identity,
+                    )?;
                     return crate::platform::macos::copy::copy_commit_claim(
                         &mut claim,
                         fallback_parent,
@@ -740,6 +740,24 @@ fn atomic_move_noreplace_with_claim_path_and_observer_uncoordinated(
     {
         let _ = claim.rollback_to_original();
         Err(AtomicMoveError::UnsupportedPlatformLinux)
+    }
+}
+
+#[cfg(any(target_os = "macos", all(test, windows)))]
+fn reopen_copy_fallback_parent(
+    claim: &mut source_claim::SourceClaim,
+    path: &Path,
+    expected: &super::DirectoryIdentity,
+) -> Result<VerifiedDirectory, AtomicMoveError> {
+    // The failed rename consumed the parent handle, but the source is
+    // still claimed. Do not report a rollback until it actually succeeds.
+    match VerifiedDirectory::open_existing(path) {
+        Ok(parent) if parent.identity() == expected => Ok(parent),
+        Ok(_) => Err(rollback_claim(
+            claim,
+            AtomicMoveError::TargetParentIdentityChanged,
+        )),
+        Err(error) => Err(rollback_claim(claim, map_directory_error(error))),
     }
 }
 
@@ -1691,18 +1709,18 @@ fn rollback_after_failure(
     claim: &mut source_claim::SourceClaim,
     error: SourceClaimError,
 ) -> AtomicMoveError {
-    let mapped = map_claim_error(error);
+    rollback_claim(claim, map_claim_error(error))
+}
+
+fn rollback_claim(
+    claim: &mut source_claim::SourceClaim,
+    mapped: AtomicMoveError,
+) -> AtomicMoveError {
     // Once the private claim pathname has rebound, even rollback is a
     // destructive name-based operation against an untrusted entry. Retain
     // both the attacker object and the private claim for manual review.
     if mapped.is_mac_claim_safety_error() {
         return mapped;
-    }
-    if matches!(mapped, AtomicMoveError::TargetExists) {
-        return match claim.rollback_to_original() {
-            Ok(()) => AtomicMoveError::TargetExists,
-            Err(error) => AtomicMoveError::SourceClaimRollbackFailed(error.to_string()),
-        };
     }
     match claim.rollback_to_original() {
         Ok(()) => mapped,
@@ -1825,6 +1843,62 @@ fn same_macos_namespace_entry(source: &Path, target: &Path) -> bool {
 #[cfg(not(target_os = "macos"))]
 fn same_macos_namespace_entry(_source: &Path, _target: &Path) -> bool {
     false
+}
+
+#[cfg(all(test, any(windows, target_os = "macos")))]
+#[test]
+fn fallback_parent_failure_rolls_back_or_retains_a_conflicted_claim() {
+    use std::fs;
+
+    for (replace_parent, occupy_source) in [(false, false), (true, false), (true, true)] {
+        let root = std::env::temp_dir().join(format!("fylura-fallback-{}", uuid::Uuid::new_v4()));
+        let parent = root.join("target-parent");
+        fs::create_dir_all(&parent).unwrap();
+        let parent_id = VerifiedDirectory::open_existing(&parent)
+            .unwrap()
+            .identity()
+            .clone();
+        let source = root.join("source");
+        fs::write(&source, b"original").unwrap();
+        let expected = identity::capture_identity(&source, None).unwrap();
+        let mut claim = source_claim::claim_source(&source, &expected, "fallback", None).unwrap();
+        let claimed = claim.current_path().to_path_buf();
+        assert!(!source.exists());
+        fs::rename(&parent, root.join("old-parent")).unwrap();
+        if replace_parent {
+            fs::create_dir(&parent).unwrap();
+        }
+        if occupy_source {
+            fs::write(&source, b"new occupant").unwrap();
+        }
+
+        let error = reopen_copy_fallback_parent(&mut claim, &parent, &parent_id).unwrap_err();
+        if occupy_source {
+            assert_eq!(error.commit_state(), AtomicMoveCommitState::SourceClaimed);
+            assert!(matches!(
+                error,
+                AtomicMoveError::SourceClaimRollbackFailed(_)
+            ));
+            assert_eq!(fs::read(&source).unwrap(), b"new occupant");
+            assert_eq!(fs::read(&claimed).unwrap(), b"original");
+        } else {
+            assert_eq!(error.commit_state(), AtomicMoveCommitState::RolledBack);
+            if replace_parent {
+                assert!(matches!(
+                    error,
+                    AtomicMoveError::TargetParentIdentityChanged
+                ));
+            } else {
+                assert!(
+                    matches!(error, AtomicMoveError::Io(e) if e.kind() == io::ErrorKind::NotFound)
+                );
+            }
+            assert_eq!(fs::read(&source).unwrap(), b"original");
+            assert!(!claimed.exists());
+        }
+        drop(claim);
+        fs::remove_dir_all(root).unwrap();
+    }
 }
 
 #[cfg(all(test, windows))]

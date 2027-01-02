@@ -408,13 +408,22 @@ fn is_owned_macos_launch_agent(name: &str, document: &plist::Value, executable: 
     else {
         return false;
     };
-    let Some(program) = arguments.first().and_then(plist::Value::as_string) else {
+    let Some(argv0) = arguments.first().and_then(plist::Value::as_string) else {
         return false;
     };
+    // launchd uses Program, when present, independently of argv[0]. A
+    // bundle-relative executable cannot be verified against this path.
+    let matches_executable = |path: &str| {
+        Path::new(path).is_absolute()
+            && fs::canonicalize(path).is_ok_and(|candidate| candidate == executable)
+    };
     label == Some(expected_label)
-        && fs::canonicalize(program)
-            .map(|program| program == executable)
-            .unwrap_or(false)
+        && !dictionary.contains_key("BundleProgram")
+        && matches_executable(argv0)
+        && match dictionary.get("Program") {
+            Some(program) => program.as_string().is_some_and(matches_executable),
+            None => true,
+        }
 }
 
 #[cfg(target_os = "macos")]
@@ -1134,6 +1143,39 @@ mod tests {
             &document,
             &executable
         ));
+
+        let with_key = |key: &str, value: plist::Value| {
+            let mut agent = dictionary.clone();
+            agent.insert(key.to_string(), value);
+            is_owned_macos_launch_agent(
+                "Fylura.plist",
+                &plist::Value::Dictionary(agent),
+                &executable,
+            )
+        };
+        let current = plist::Value::String(executable.to_string_lossy().into_owned());
+        assert!(with_key("Program", current.clone()));
+        assert!(!with_key("Program", plist::Value::Boolean(true)));
+        assert!(!with_key(
+            "Program",
+            plist::Value::String("./Fylura".into())
+        ));
+        assert!(!with_key("BundleProgram", current));
+
+        let root = test_root("foreign-launch-agent");
+        fs::create_dir_all(&root).unwrap();
+        let other = root.join("foreign");
+        fs::write(&other, b"foreign program").unwrap();
+        assert!(!with_key(
+            "Program",
+            plist::Value::String(
+                fs::canonicalize(&other)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            ),
+        ));
+        fs::remove_dir_all(root).unwrap();
 
         dictionary.insert(
             "Label".to_string(),

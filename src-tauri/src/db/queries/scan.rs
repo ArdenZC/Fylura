@@ -4259,13 +4259,7 @@ fn unavailable_path_has_live_rows(
 pub(super) fn watcher_path_within_root(root: &str, path: &str) -> bool {
     let root = root_identity_key(&normalize_scan_root_path(root));
     let path = root_identity_key(&normalize_scan_root_path(path));
-    if root == "/" {
-        return path.starts_with('/');
-    }
-    path == root
-        || path
-            .strip_prefix(&root)
-            .is_some_and(|suffix| suffix.starts_with('/'))
+    path == root || is_descendant_key(&root, &path)
 }
 
 /// A notify rename can arrive as one event or as separate old/new events.
@@ -5296,18 +5290,32 @@ fn root_identity_key(path: &str) -> String {
 fn is_nested_root(parent: &str, child: &str) -> bool {
     let parent = root_identity_key(&normalize_scan_root_path(parent));
     let child = root_identity_key(&normalize_scan_root_path(child));
-    child != parent
-        && child
-            .strip_prefix(&parent)
-            .is_some_and(|suffix| suffix.starts_with('/'))
+    is_descendant_key(&parent, &child)
+}
+
+fn is_descendant_key(parent: &str, child: &str) -> bool {
+    // Filesystem and drive roots already end at a component boundary.
+    if parent == "/" {
+        return child != parent && crate::path_identity::has_posix_root(child);
+    }
+    !parent.is_empty()
+        && child.strip_prefix(parent).is_some_and(|suffix| {
+            !suffix.is_empty() && (parent.ends_with('/') || suffix.starts_with('/'))
+        })
 }
 
 fn root_paths_overlap(left: &str, right: &str) -> bool {
-    let left = normalize_scan_root_path(left);
-    let right = normalize_scan_root_path(right);
-    root_identity_key(&left) == root_identity_key(&right)
-        || is_nested_root(&left, &right)
-        || is_nested_root(&right, &left)
+    // An active lease can still carry a legacy mixed-separator spelling.
+    // Only admission treats an ambiguous spelling as a conflict. Never use
+    // this conservative check to assign files, fold roots or mark rows stale.
+    let overlaps = |a: &str, b: &str| {
+        let a = root_identity_key(&normalize_scan_root_path(a));
+        let b = root_identity_key(&normalize_scan_root_path(b));
+        a == b || is_descendant_key(&a, &b) || is_descendant_key(&b, &a)
+    };
+    overlaps(left, right)
+        || ((left.contains('\\') || right.contains('\\'))
+            && overlaps(&left.replace('\\', "/"), &right.replace('\\', "/")))
 }
 
 fn scan_root_display_name(path: &str) -> String {
@@ -6429,6 +6437,25 @@ mod tests {
         assert!(db
             .admit_managed_scan(&request(&sibling, "overlap-sibling"))
             .is_ok());
+    }
+
+    #[test]
+    fn scan_volume_roots_cover_descendants_without_collapsing_other_volumes() {
+        for (root, nested, sibling) in [
+            ("/", "/data/one", "D:/one"),
+            ("/", "/data/one", "//host/share/one"),
+            ("/", r"/\name/doc", "D:/one"),
+            ("D:/", "D:/data/one", "E:/data/one"),
+            (r"D:\", r"D:\data\one", "D:relative"),
+        ] {
+            assert!(root_paths_overlap(root, nested), "{root} vs {nested}");
+            assert!(root_paths_overlap(nested, root));
+            assert!(watcher_path_within_root(root, nested));
+            assert!(!watcher_path_within_root(root, sibling));
+            assert!(!root_paths_overlap(root, sibling));
+            let resolved = resolve_requested_roots(&[root.into(), nested.into()]);
+            assert_eq!(effective_roots(&resolved).len(), 1);
+        }
     }
 
     #[test]

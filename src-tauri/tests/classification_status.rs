@@ -1,13 +1,29 @@
 use fylura_tauri::db::Database;
 use rusqlite::Connection;
-use std::{
-    path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::path::{Path, PathBuf};
+
+struct Fixture(PathBuf);
+
+impl Fixture {
+    fn new() -> Self {
+        // Concurrent tests can see the same clock tick on macOS. Exclusively
+        // create the directory before any SQLite connection or sidecar.
+        let dir = std::env::temp_dir().join(format!("fylura-schema9-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).expect("exclusive schema 9 directory");
+        Self(dir)
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 #[test]
 fn schema_migration_adds_classification_status_and_preserves_existing_state() {
-    let path = test_db_path();
+    let fixture = Fixture::new();
+    let path = fixture.0.join("valid.sqlite3");
     create_schema_9_database(&path);
 
     let db = Database::open(&path).expect("migrate schema 9 database");
@@ -70,7 +86,8 @@ fn schema_migration_adds_classification_status_and_preserves_existing_state() {
 
 #[test]
 fn schema_9_missing_classification_index_is_rejected_without_advancing_version() {
-    let path = test_db_path();
+    let fixture = Fixture::new();
+    let path = fixture.0.join("missing-index.sqlite3");
     create_schema_9_database(&path);
     Connection::open(&path)
         .unwrap()
@@ -100,6 +117,8 @@ fn schema_9_missing_classification_index_is_rejected_without_advancing_version()
 
 fn create_schema_9_database(path: &Path) {
     let conn = Connection::open(path).expect("open schema 9 database");
+    conn.execute_batch(include_str!("support/schema_7.sql"))
+        .expect("install historical schema 7");
     conn.execute_batch(include_str!("support/schema_9.sql"))
         .expect("install historical schema 9");
     conn.execute_batch(
@@ -114,14 +133,4 @@ fn create_schema_9_database(path: &Path) {
         "#,
     )
     .expect("create schema 9 database");
-}
-
-fn test_db_path() -> PathBuf {
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("clock")
-        .as_nanos();
-    std::env::temp_dir().join(format!(
-        "zen-canvas-classification-status-test-{nonce}.sqlite3"
-    ))
 }

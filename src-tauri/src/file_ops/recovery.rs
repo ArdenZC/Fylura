@@ -777,9 +777,6 @@ fn restore_destination_identity(
         expected.full_hash = log.source_full_hash.clone();
         if log.operation_type != "replace" {
             expected.full_hash = expected.full_hash.or_else(|| log.target_full_hash.clone());
-        } else if cfg!(target_os = "macos") {
-            // The published replacement may be on a different volume.
-            expected.platform_volume_id = None;
         }
     }
     Some(expected)
@@ -1247,6 +1244,8 @@ pub(crate) fn verify_restore_publications(
     {
         return Err(mismatch());
     }
+    // Only a live replacement receipt can supply a different volume.
+    // Restart still requires the original journaled volume and file ID.
     expected
         .platform_volume_id
         .clone_from(&receipt.identity.platform_volume_id);

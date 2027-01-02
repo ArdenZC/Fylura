@@ -34,7 +34,16 @@ pub(super) struct Plan {
 const REFUSED: &str = "Fylura cleanup identity or ownership changed; object preserved";
 
 impl Plan {
+    pub(super) fn prepare_data_root(path: &Path) -> Result<Self, String> {
+        Self::prepare_root(path, true, true)
+            .map_err(|error| format!("Fylura database cleanup refused: {error}"))
+    }
+
     pub(super) fn prepare(path: &Path, directory: bool) -> Result<Self, String> {
+        Self::prepare_root(path, directory, false)
+    }
+
+    fn prepare_root(path: &Path, directory: bool, data_root: bool) -> Result<Self, String> {
         let mut plan = Self {
             path: path.to_owned(),
             captured: None,
@@ -63,6 +72,15 @@ impl Plan {
                 if depth > 0 && safe_trash_name(name) {
                     plan.preserved += 1;
                     return Ok(false);
+                }
+                // Reject a directory in a reserved SQLite slot during the
+                // bound inventory, before descending or clearing credentials.
+                if data_root
+                    && depth == 1
+                    && id.file_type != libc::S_IFREG as u32
+                    && super::database_entry_name(name)
+                {
+                    return Err(SourceClaimError::MacClaimIdentityMismatch);
                 }
                 let name = CString::new(name.as_bytes())
                     .map_err(|_| SourceClaimError::MacClaimPathUnreadable)?;

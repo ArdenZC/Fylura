@@ -1282,6 +1282,15 @@
         db.save_operation_logs(&log.batch_id, std::slice::from_ref(&log))
             .expect("save replacement restore log");
 
+        // Without a live receipt, neither the file ID nor the volume may
+        // change even when both payloads still match the recorded digests.
+        let mut wrong_volume = log.clone();
+        wrong_volume.source_platform_volume_id = Some("different-volume".into());
+        assert!(crate::file_ops::validate_operation_restore_final_identity(&wrong_volume, None).is_err());
+        let mut wrong_file = log.clone();
+        wrong_file.source_platform_file_id = Some("different-file".into());
+        assert!(crate::file_ops::validate_operation_restore_final_identity(&wrong_file, None).is_err());
+
         let source_metadata = fs::metadata(&source).expect("replacement source metadata");
         db.insert_file(InsertFileRequest {
             id: target_path.clone(),

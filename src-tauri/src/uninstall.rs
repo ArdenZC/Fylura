@@ -18,7 +18,6 @@ use std::path::PathBuf;
 use crate::app_data::redirected;
 #[cfg(any(test, target_os = "macos", all(windows, not(feature = "native-qa"))))]
 use crate::app_data::APP_IDENTIFIER;
-#[cfg(any(test, not(target_os = "macos")))]
 use crate::app_data::DATABASE_NAME;
 #[cfg(target_os = "macos")]
 mod macos_cleanup;
@@ -45,6 +44,12 @@ fn safe_trash_name(name: &std::ffi::OsStr) -> bool {
         .any(|candidate| name.eq_ignore_ascii_case(candidate))
 }
 
+fn database_entry_name(name: &std::ffi::OsStr) -> bool {
+    ["", "-wal", "-shm", "-journal"].iter().any(|suffix| {
+        name.eq_ignore_ascii_case(std::ffi::OsStr::new(&format!("{DATABASE_NAME}{suffix}")))
+    })
+}
+
 #[cfg(all(target_os = "macos", test))]
 fn clean_owned_root(root: &Path) -> Result<CleanupResult, String> {
     Plan::prepare(root, true)?.finish()
@@ -56,7 +61,7 @@ fn clean_application_data_roots(
     cache_root: &Path,
     credentials: &impl crate::ai::settings::CredentialStore,
 ) -> Result<(CleanupResult, CleanupResult), String> {
-    let data = Plan::prepare(data_root, true)?;
+    let data = Plan::prepare_data_root(data_root)?;
     let cache = Plan::prepare(cache_root, true)?;
     crate::ai::settings::cleanup_profile_ids(credentials)?;
     data.verify()?;
@@ -190,11 +195,7 @@ fn clean_directory_contents(
         let entry = entry.map_err(|_| "could not inspect a Fylura data item".to_string())?;
         let path = entry.path();
         let name = entry.file_name();
-        if keep_db
-            && ["", "-wal", "-shm", "-journal"].iter().any(|suffix| {
-                name.eq_ignore_ascii_case(std::ffi::OsStr::new(&format!("{DATABASE_NAME}{suffix}")))
-            })
-        {
+        if keep_db && database_entry_name(&name) {
             continue;
         }
         if safe_trash_name(&name) {
@@ -766,13 +767,22 @@ mod tests {
 
     #[test]
     fn cleanup_preserves_credentials_when_database_path_is_unreadable() {
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            check_unusable_database_entry(suffix);
+        }
+    }
+
+    fn check_unusable_database_entry(suffix: &str) {
         use crate::ai::settings::CredentialStore;
 
         let root = test_root("unreadable-database");
         let data_root = root.join("Application Support").join(APP_IDENTIFIER);
         let cache_root = root.join("Caches").join(APP_IDENTIFIER);
-        fs::create_dir_all(data_root.join(DATABASE_NAME)).unwrap();
+        let unusable = data_root.join(format!("{DATABASE_NAME}{suffix}"));
+        fs::create_dir_all(&unusable).unwrap();
+        fs::write(unusable.join("preserve"), b"original").unwrap();
         fs::create_dir_all(&cache_root).unwrap();
+        fs::write(cache_root.join("snapshot"), b"cache").unwrap();
         let credentials = TestCredentials::default();
         credentials.set("main-key").unwrap();
         credentials.set_profile("orphan", "orphan-key").unwrap();
@@ -782,7 +792,9 @@ mod tests {
         let error = clean_application_data_roots(&data_root, &cache_root, &credentials)
             .expect_err("a database directory cannot be inspected as a regular file");
         assert!(error.contains("database"));
-        assert!(data_root.join(DATABASE_NAME).is_dir());
+        assert!(unusable.is_dir());
+        assert_eq!(fs::read(unusable.join("preserve")).unwrap(), b"original");
+        assert_eq!(fs::read(cache_root.join("snapshot")).unwrap(), b"cache");
         assert_eq!(credentials.get().unwrap().as_deref(), Some("main-key"));
         assert_eq!(
             credentials.get_profile("orphan").unwrap().as_deref(),

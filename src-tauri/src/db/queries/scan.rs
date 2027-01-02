@@ -2435,12 +2435,8 @@ impl Database {
         let mut warning = None;
         let path_filter = ManagedPathFilter::new(Path::new(&root_path));
 
-        for raw_path in paths
-            .iter()
-            .map(|value| value.trim())
-            .filter(|value| !value.is_empty())
-        {
-            let normalized = normalize_scan_root_path(raw_path);
+        for raw_path in paths.iter().filter(|path| !path.trim().is_empty()) {
+            let normalized = normalize_observed_path(raw_path);
             if normalized.is_empty() || !watcher_path_within_root(&root_path, &normalized) {
                 reconciliation_required = true;
                 warning = Some("Watcher path did not map to exactly one managed root.".to_string());
@@ -4238,7 +4234,7 @@ fn unavailable_path_has_live_rows(
     conn: &rusqlite::Connection,
     blocked: &Path,
 ) -> rusqlite::Result<bool> {
-    let prefix = normalize_scan_root_path(&blocked.to_string_lossy());
+    let prefix = normalize_observed_path(&blocked.to_string_lossy());
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM files WHERE is_stale = 0 AND
           (path = ?1 OR (path >= ?1 || '/' AND path < ?1 || '0')))",
@@ -4249,7 +4245,7 @@ fn unavailable_path_has_live_rows(
 
 pub(super) fn watcher_path_within_root(root: &str, path: &str) -> bool {
     let root = root_identity_key(&normalize_scan_root_path(root));
-    let path = root_identity_key(&normalize_scan_root_path(path));
+    let path = root_identity_key(&normalize_observed_path(path));
     path == root || is_descendant_key(&root, &path)
 }
 
@@ -5266,8 +5262,12 @@ fn canonical_request_hash(
 }
 
 pub(crate) fn normalize_scan_root_path(path: &str) -> String {
-    let trimmed = trim_trailing_path_separators(path.trim());
-    normalize_path_text(trimmed)
+    normalize_observed_path(path.trim())
+}
+
+// Watcher paths are native observations. Only user-entered roots are trimmed.
+fn normalize_observed_path(path: &str) -> String {
+    normalize_path_text(trim_trailing_path_separators(path))
 }
 
 fn root_identity_key(path: &str) -> String {
@@ -7623,6 +7623,52 @@ mod tests {
         )
         .unwrap();
         assert!(!live("F:/cloud/a"));
+    }
+
+    #[test]
+    fn watcher_preserves_trailing_whitespace_in_native_names() {
+        let db = test_db("watcher-literal-siblings");
+        let root = crate::path_filter::managed_test_temp_dir().join(new_job_id("watcher-literal"));
+        fs::create_dir_all(&root).unwrap();
+        let root_id = watcher_root_id(&db, &root);
+        let first = root.join("doc.txt");
+        // NTFS and APFS both support a literal trailing non-breaking space.
+        let second = root.join("doc.txt\u{a0}");
+        fs::write(&first, b"first").unwrap();
+        fs::write(&second, b"second").unwrap();
+        let plain = normalize_path_text(&first.to_string_lossy());
+        let literal = normalize_path_text(&second.to_string_lossy());
+        let apply = |paths: &[String]| {
+            let rev = db
+                .begin_watcher_revision(&root_id)
+                .unwrap()
+                .unwrap()
+                .watcher_revision;
+            let changed = db
+                .apply_watcher_exact_mutations(&root_id, rev, paths, &HashSet::new())
+                .unwrap();
+            assert!(!changed.reconciliation_required);
+            assert!(db.complete_watcher_revision(&root_id, rev).unwrap());
+            changed.upserted_paths
+        };
+        let seen = apply(&[plain.clone(), literal.clone()]);
+        fs::remove_file(&second).unwrap();
+        let deleted = apply(std::slice::from_ref(&literal));
+        let conn = db.conn().unwrap();
+        let stale = |path: &str| {
+            conn.query_row(
+                "SELECT is_stale FROM files WHERE path = ?1",
+                [path],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap()
+        };
+        fs::remove_file(first).unwrap();
+        fs::remove_dir(root).unwrap();
+        assert_eq!(seen, [plain.clone(), literal.clone()]);
+        assert!(deleted.is_empty());
+        assert!(!stale(&plain));
+        assert!(stale(&literal));
     }
 
     #[test]

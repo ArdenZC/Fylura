@@ -238,13 +238,13 @@ pub(crate) fn path_lookup_candidates(first: &str, second: &str) -> Vec<String> {
 
 fn path_lookup_candidates_for_values(values: &[&str]) -> Vec<String> {
     let mut candidates = Vec::new();
-    for value in values {
-        let trimmed = value.trim();
-        if trimmed.is_empty() {
+    for &value in values {
+        // Reject empty input without converting an observed name to a sibling.
+        if value.trim().is_empty() {
             continue;
         }
-        push_unique(&mut candidates, trimmed.to_string());
-        push_unique(&mut candidates, normalize_path_text(trimmed));
+        push_unique(&mut candidates, value.to_owned());
+        push_unique(&mut candidates, normalize_path_text(value));
     }
     candidates
 }
@@ -397,6 +397,26 @@ mod active_file_resolution_tests {
     }
 
     #[test]
+    fn lookup_preserves_trailing_whitespace_in_native_names() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE files (id TEXT PRIMARY KEY, path TEXT UNIQUE, is_stale INTEGER);
+             INSERT INTO files VALUES ('plain', '/A/doc', 0), ('literal', '/A/doc ', 0);",
+        )
+        .unwrap();
+        let paths = path_lookup_candidates("/A/doc ", "/A/doc ");
+        assert_eq!(
+            find_active_file_row_id_by_path(&conn, &paths)
+                .unwrap()
+                .as_deref(),
+            Some("literal")
+        );
+        assert_eq!(paths, ["/A/doc "]);
+        assert_eq!(path_lookup_candidates("C:/doc\u{a0}", ""), ["C:/doc\u{a0}"]);
+        assert!(path_lookup_candidates(" ", "").is_empty());
+    }
+
+    #[test]
     fn active_path_resolution_wins_over_archived_primary_key_match() {
         let conn = Connection::open_in_memory().expect("open lookup fixture");
         conn.execute_batch(
@@ -455,11 +475,7 @@ pub(crate) fn upsert_files_by_paths_for_db(
     let mut warnings = Vec::new();
     let roots = db.list_watcher_root_configs()?;
 
-    for raw_path in paths
-        .iter()
-        .map(|path| path.trim())
-        .filter(|path| !path.is_empty())
-    {
+    for raw_path in paths.iter().filter(|path| !path.trim().is_empty()) {
         let path = trim_trailing_path_separators(raw_path);
         if path.is_empty() {
             continue;

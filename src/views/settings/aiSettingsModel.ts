@@ -61,6 +61,8 @@ export function aiSettingsSignature(settings: AISettings): string {
     settings.sendParentPath,
     settings.classificationMode,
     settings.cleanupAiEnabled,
+    settings.cleanupLocalAiAllowed,
+    settings.cleanupCloudAiAllowed,
     settings.forceJsonOutput,
     settings.enableThinking,
     settings.reasoningEffort,

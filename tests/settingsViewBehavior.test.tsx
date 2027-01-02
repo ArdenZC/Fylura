@@ -433,6 +433,35 @@ describe("settings view behavior", () => {
     expect(mocks.listAIModels).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["local", "cleanupLocalAiAllowed", "cleanupCloudAiAllowed"],
+    ["cloud", "cleanupCloudAiAllowed", "cleanupLocalAiAllowed"]
+  ] as const)("saves and revokes only the %s Cleanup consent without another edit", async (mode, permission, other) => {
+    await act(async () => requestSettingsSection("settings-ai"));
+    const toggle = container.querySelector<HTMLInputElement>(`#settings-ai-cleanup-${mode}-consent`)!;
+    const save = container.querySelector<HTMLButtonElement>("[data-ai-save-bar] button")!;
+    expect(toggle.checked).toBe(false);
+    expect(save.disabled).toBe(true);
+    for (const allowed of [true, false]) {
+      const saved = { ...initialAISettings(), [permission]: allowed };
+      await act(async () => toggle.click());
+      expect(toggle.checked).toBe(allowed);
+      expect(save.disabled).toBe(false);
+      expect(container.querySelector("[data-ai-unsaved-draft]")).not.toBeNull();
+      mocks.saveAISettings.mockResolvedValueOnce(saved);
+      mocks.getAISettings.mockResolvedValueOnce(saved);
+      await act(async () => save.click());
+      expect(mocks.saveAISettings).toHaveBeenLastCalledWith(expect.objectContaining({
+        [permission]: allowed, [other]: false, cleanupAiEnabled: true, apiKeyAction: "preserve"
+      }));
+      expect(toggle.checked).toBe(allowed);
+      expect(save.disabled).toBe(true);
+      expect(container.querySelector("[data-ai-unsaved-draft]")).toBeNull();
+    }
+    expect(mocks.saveAISettings).toHaveBeenCalledTimes(2);
+    expect(mocks.refreshManagedViews).toHaveBeenCalledTimes(2);
+  });
+
   it("focuses the AI mode when a pending provider link opens with AI off", async () => {
     await act(async () => root.render(null));
     mocks.getAISettings.mockResolvedValue({ ...initialAISettings(), enabled: false });

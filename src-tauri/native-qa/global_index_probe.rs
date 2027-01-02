@@ -179,10 +179,14 @@ fn main() -> Result<(), Box<dyn Error>> {
                 std::path::Path::new(&arguments[1]),
                 &arguments[2],
                 std::path::Path::new(&arguments[3]),
-                std::path::Path::new(&arguments[4]),
-                std::path::Path::new(&arguments[5]),
-                std::path::Path::new(&arguments[6]),
-                std::path::Path::new(&arguments[7]),
+                (
+                    std::path::Path::new(&arguments[4]),
+                    std::path::Path::new(&arguments[5]),
+                ),
+                (
+                    std::path::Path::new(&arguments[6]),
+                    std::path::Path::new(&arguments[7]),
+                ),
                 std::path::Path::new(&arguments[8]),
             )?;
             println!("{}", serde_json::to_string(&result)?);

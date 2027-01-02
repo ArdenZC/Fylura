@@ -449,7 +449,7 @@ pub fn run_initial(
         let poller_stop = Arc::clone(&search_poller_stop);
         let poller_query = query.to_owned();
         let poller_expected_path = expected_path.clone();
-        let poller_index_started = started.clone();
+        let poller_index_started = started;
         thread::spawn(move || {
             let mut latencies_us = Vec::new();
             let mut errors = Vec::new();
@@ -960,12 +960,11 @@ pub fn run_initial(
             Ok((row.get(0)?, row.get(1)?, row.get(2)?))
         });
     let (passive_busy, passive_log_frames, passive_checkpointed_frames) = passive_checkpoint
-        .map_err(|error| {
+        .inspect_err(|error| {
             crate::global_index::qa_trace::record_sqlite_error(
                 "qa.final_checkpoint.passive",
-                &error,
+                error,
             );
-            error
         })?;
     let passive_elapsed_us = passive_started.elapsed().as_micros();
     let wal_bytes_after_passive = file_size(&sidecar(&database_path, "-wal"));
@@ -979,12 +978,11 @@ pub fn run_initial(
             Ok((row.get(0)?, row.get(1)?, row.get(2)?))
         });
     let (restart_busy, restart_log_frames, restart_checkpointed_frames) = restart_checkpoint
-        .map_err(|error| {
+        .inspect_err(|error| {
             crate::global_index::qa_trace::record_sqlite_error(
                 "qa.final_checkpoint.restart",
-                &error,
+                error,
             );
-            error
         })?;
     let restart_elapsed_us = restart_started.elapsed().as_micros();
     let wal_bytes_after_restart = file_size(&sidecar(&database_path, "-wal"));
@@ -997,12 +995,11 @@ pub fn run_initial(
             Ok((row.get(0)?, row.get(1)?, row.get(2)?))
         });
     let (checkpoint_busy, checkpoint_log_frames, checkpointed_frames) = truncate_checkpoint
-        .map_err(|error| {
+        .inspect_err(|error| {
             crate::global_index::qa_trace::record_sqlite_error(
                 "qa.final_checkpoint.truncate",
-                &error,
+                error,
             );
-            error
         })?;
     let wal_bytes_after_truncate = file_size(&sidecar(&database_path, "-wal"));
     drop(checkpoint_connection);
@@ -1180,10 +1177,8 @@ pub fn run_incremental(
     profile: &Path,
     source_id: &str,
     added_path: &Path,
-    renamed_from: &Path,
-    renamed_to: &Path,
-    moved_from: &Path,
-    moved_to: &Path,
+    (renamed_from, renamed_to): (&Path, &Path),
+    (moved_from, moved_to): (&Path, &Path),
     deleted_path: &Path,
 ) -> Result<Value, Box<dyn Error>> {
     let db = verify_task_profile(profile, source_id)?;

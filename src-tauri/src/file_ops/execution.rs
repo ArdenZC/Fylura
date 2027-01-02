@@ -201,6 +201,25 @@ pub(crate) fn execute_moves_with_precondition(
         let prepared = prepared_operations
             .get_mut(&operation.id)
             .ok_or("operation_preview_stale")?;
+        // A Windows file Move needs content evidence even for historical
+        // namespace-only claims. Use PREPARED's digest only if it belongs to
+        // the exact object authorized by recovery.
+        #[cfg(windows)]
+        let expected_identity = if operation.operation_type == "move"
+            && expected_identity.full_hash.is_none()
+            && expected_identity.platform_volume_id.is_some()
+            && expected_identity.platform_file_id.is_some()
+            && prepared.fingerprint.full_hash.is_some()
+        {
+            let observed = expected_identity_from_fingerprint(&prepared.fingerprint);
+            if crate::fs_safety::identity::identity_matches(&expected_identity, &observed) {
+                observed
+            } else {
+                expected_identity
+            }
+        } else {
+            expected_identity
+        };
         prepared.fingerprint = super::FileIdentityFingerprint {
             size: expected_identity.size,
             modified_ns: expected_identity.modified_ns,

@@ -4326,13 +4326,33 @@ mod recovery_action_tests {
                 &NoopOperationProgressEmitter,
                 None,
                 None,
-                Some(OperationPrecondition::ExpectedIdentity(verified)),
+                Some(OperationPrecondition::ExpectedIdentity(verified.clone())),
             )
             .unwrap();
             assert_ne!(result.logs[0].status, "success", "{result:?}");
             assert!(!dest.exists());
             assert_eq!(fs::read(&claim).unwrap(), b"owned fixture");
             assert_eq!(fs::read(&saved).unwrap(), b"owned fixture");
+
+            // Restore the authorized object to the slot. A namespace-only
+            // receipt can still be used to copy or move that object.
+            fs::rename(&claim, f.root.join("incoming.txt")).unwrap();
+            fs::rename(&saved, &claim).unwrap();
+            let accepted = execute_moves_with_precondition(
+                &f.db,
+                ExecuteMovesRequest {
+                    operations: vec![operation(&claim, &dest, kind)],
+                },
+                Arc::new(AtomicBool::new(false)),
+                &NoopOperationProgressEmitter,
+                None,
+                None,
+                Some(OperationPrecondition::ExpectedIdentity(verified)),
+            )
+            .unwrap();
+            assert_eq!(accepted.logs[0].status, "success", "{accepted:?}");
+            assert_eq!(fs::read(&dest).unwrap(), b"owned fixture");
+            assert_eq!(claim.exists(), !cleanup);
             f.finish();
         }
     }

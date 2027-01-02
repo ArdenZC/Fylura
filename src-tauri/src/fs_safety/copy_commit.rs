@@ -480,9 +480,26 @@ pub(crate) fn copy_commit_source_preserving_path(
     } else if metadata.is_file() {
         let expected = match expected_identity {
             Some(expected) if expected.full_hash.is_some() => expected.clone(),
-            Some(_) | None => {
-                identity::capture_identity(source, cancel).map_err(map_identity_error)?
+            Some(expected) => {
+                // Enrich the approved namespace identity on the same handle.
+                // A replacement at the old path must never authorize itself.
+                let reader =
+                    cloud_metadata::open_transfer_content(source).map_err(AtomicMoveError::Io)?;
+                let opened =
+                    identity::capture_namespace_identity_from_handle(&reader, source, cancel)
+                        .map_err(map_identity_error)?;
+                if !identity::identity_matches(&without_content_identity(expected.clone()), &opened)
+                {
+                    return Err(AtomicMoveError::SourceChanged);
+                }
+                let current = identity::capture_identity_from_handle(&reader, source, cancel)
+                    .map_err(map_identity_error)?;
+                if !identity::identity_matches(expected, &current) {
+                    return Err(AtomicMoveError::SourceChanged);
+                }
+                current
             }
+            None => identity::capture_identity(source, cancel).map_err(map_identity_error)?,
         };
         copy_file_source_preserving_path(
             source,

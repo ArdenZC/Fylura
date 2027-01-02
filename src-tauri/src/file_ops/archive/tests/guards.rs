@@ -52,8 +52,9 @@ fn creation_rechecks_availability_and_identity_before_each_file_open() {
     let file = root.join("next.bin");
     fs::write(&file, b"content").unwrap();
     let output = temp.path().join("blocked.zip");
-    for change in ["offline", "replace"] {
+    for (attempt, change) in ["offline", "replace"].into_iter().enumerate() {
         access::OFFLINE.set(None);
+        let mut live_stage = None;
         let error = create_zip(
             &[zip_source(&root)],
             &output,
@@ -61,6 +62,13 @@ fn creation_rechecks_availability_and_identity_before_each_file_open() {
             &AtomicBool::new(false),
             |progress| {
                 if progress.processed_items == 1 && progress.processed_bytes == 0 {
+                    let stages: Vec<_> = fs::read_dir(temp.path())
+                        .unwrap()
+                        .map(|entry| entry.unwrap().path())
+                        .filter(|path| path.extension().is_some_and(|ext| ext == "zip-tmp"))
+                        .collect();
+                    assert_eq!(stages.len(), 1, "{stages:?}");
+                    live_stage = Some(stages[0].clone());
                     if change == "offline" {
                         access::OFFLINE.set(Some(file.clone()));
                     } else {
@@ -77,8 +85,53 @@ fn creation_rechecks_availability_and_identity_before_each_file_open() {
             "transfer_source_changed"
         };
         assert_eq!(error, expected);
-        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
+        let stage = live_stage.expect("must fail after the stage has been created");
+        assert!(!path_exists(&stage).unwrap());
+        assert!(!path_exists(&output).unwrap());
+        assert_failed_creation_cleanup(temp.path(), &root, attempt + 1);
+        if change == "offline" {
+            assert_eq!(fs::read(&file).unwrap(), b"content");
+        } else {
+            assert_eq!(fs::read(root.join("old.bin")).unwrap(), b"content");
+            assert_eq!(fs::read(&file).unwrap(), b"changed");
+        }
     }
+}
+
+fn assert_failed_creation_cleanup(parent: &Path, source: &Path, attempts: usize) {
+    let children = |dir: &Path| {
+        fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let mut expected = std::collections::BTreeSet::from([source.to_owned()]);
+    // ZipStage::drop deletes the verified claim, not its private parent.
+    // Check every session so a retained payload cannot hide under that root.
+    if cfg!(target_os = "macos") {
+        let retirement = parent.join(".fylura-retirement");
+        let assert_private = |path: &Path| {
+            let metadata = fs::symlink_metadata(path).unwrap();
+            assert!(metadata.is_dir(), "{path:?}");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(metadata.permissions().mode() & 0o777, 0o700, "{path:?}");
+            }
+        };
+        assert_private(&retirement);
+        let sessions = children(&retirement);
+        assert_eq!(sessions.len(), attempts, "{sessions:?}");
+        for session in sessions {
+            assert_private(&session);
+            let name = session.file_name().unwrap().to_str().unwrap();
+            assert_eq!(uuid::Uuid::parse_str(name).unwrap().get_version_num(), 4);
+            let leftovers = children(&session);
+            assert!(leftovers.is_empty(), "{leftovers:?}");
+        }
+        expected.insert(retirement);
+    }
+    assert_eq!(children(parent), expected);
 }
 
 #[test]

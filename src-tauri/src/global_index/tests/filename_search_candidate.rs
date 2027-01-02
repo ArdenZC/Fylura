@@ -529,14 +529,19 @@ fn transient_filename_catalog_keeps_existing_managed_link_during_rebuild() {
         .any(|result| result.id == second.entry_id()));
 }
 
-#[test]
-fn fallback_rebuild_preserves_stale_postings_and_batches_only_new_rows() {
-    // The owned fallback path checks absolute paths using the host's Path
+fn owned_write_test_volume() -> GlobalVolume {
+    // Owned writes check absolute paths using the host's Path
     // semantics, even though the operation models a Windows MFT source.
     let mut volume = test_volume();
     if cfg!(unix) {
         volume.mount_path = "/Global".into();
     }
+    volume
+}
+
+#[test]
+fn fallback_rebuild_preserves_stale_postings_and_batches_only_new_rows() {
+    let volume = owned_write_test_volume();
     let root = PathBuf::from(&volume.mount_path);
     let (db, _path) = open_candidate_database_for(&volume);
     let mut reused = fixture_entry(
@@ -1181,8 +1186,9 @@ fn transient_persistence_sqlite_full_restores_connection_and_recovers_on_reopen(
 
 #[test]
 fn pending_fts_recovery_skips_live_writer_and_survives_last_independent_open_dropping() {
-    let (db, path) = open_candidate_database();
+    let (db, path) = open_candidate_database_for(&owned_write_test_volume());
     let source = db.get_global_volume("gv_test").unwrap().unwrap();
+    let root = PathBuf::from(&source.mount_path);
     let owner = db
         .claim_global_index_operation(
             &source,
@@ -1197,8 +1203,16 @@ fn pending_fts_recovery_skips_live_writer_and_survives_last_independent_open_dro
             .unwrap()
             .0
     );
+    // Prove the host-native fixture still enforces the source boundary.
+    let sibling = root.with_file_name("GlobalOther").join("outside.txt");
+    let outside = test_entry(&sibling.to_string_lossy(), "outside.txt", false);
+    assert!(matches!(
+        db.upsert_global_entries_batch_owned_timed(&[outside], &owner),
+        Err(crate::db::DbError::Validation(reason))
+            if reason == "global_index_entry_outside_authorized_source"
+    ));
     let entry = test_entry(
-        r"C:\Global\ftsrecovertransfer.txt",
+        &root.join("ftsrecovertransfer.txt").to_string_lossy(),
         "ftsrecovertransfer.txt",
         false,
     );
@@ -1220,7 +1234,7 @@ fn pending_fts_recovery_skips_live_writer_and_survives_last_independent_open_dro
         "a delayed recovery must leave the active producer's flag alone"
     );
     let next = test_entry(
-        r"C:\Global\ftsrecoveryother.txt",
+        &root.join("ftsrecoveryother.txt").to_string_lossy(),
         "ftsrecoveryother.txt",
         false,
     );

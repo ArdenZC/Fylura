@@ -197,7 +197,7 @@ export function DuplicateGroupsPanel() {
             {expanded && !members ? <span role="status">{t("duplicateGroupsLoading")}</span> : null}
             {expanded && members ? <DuplicateCopyReview key={group.id + group.revision} group={group} members={members}
               locked={locked || scanning || !!activeRun || !!busyAction || moved} setLocked={setLocked} onMoved={onMoved}
-              rootPath={selectedRoot?.normalizedPath}
+              rootPath={rootId ? selectedRoot?.normalizedPath ?? "" : undefined}
               onReveal={(member) => void tauriApi.revealFileLibraryEntry(member.fileId).catch((reason) => onError(String(reason)))} /> : null}
           </div>;
         })}

@@ -18,6 +18,12 @@ impl Drop for Cleanup {
 }
 
 fn fixture(rows: usize) -> (Cleanup, Database, SourceOperationOwner) {
+    fixture_with_rows(0..=rows)
+}
+
+fn fixture_with_rows(
+    rows: impl Iterator<Item = usize>,
+) -> (Cleanup, Database, SourceOperationOwner) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(".tmp-tests")
         .join(format!("index-storage-{}.sqlite", uuid::Uuid::new_v4()));
@@ -28,7 +34,7 @@ fn fixture(rows: usize) -> (Cleanup, Database, SourceOperationOwner) {
     v.index_status = INDEX_STATUS_READY.to_owned();
     v.last_full_index_at = Some(10);
     db.upsert_global_volume(&v).unwrap();
-    let entries = (0..=rows)
+    let entries = rows
         .map(|i| {
             let name = if i == 0 {
                 "currentdocument.txt".into()
@@ -97,8 +103,19 @@ fn assert_consistent(conn: &Connection) {
 
 #[test]
 fn ready_publication_preserves_all_business_references_and_recovery_rows() {
-    let (_cleanup, db, owner) = fixture(11);
-    let conn = db.conn().unwrap();
+    check_ready_publication(false);
+}
+
+#[test]
+fn ready_publication_resumes_after_the_first_maintenance_window() {
+    check_ready_publication(true);
+}
+
+fn check_ready_publication(force_yield: bool) {
+    // Require a real deletion in the first window, even on a descheduled
+    // worker. Keep the original final candidate behind every protected row.
+    let (_cleanup, db, owner) = fixture_with_rows([0, 12].into_iter().chain(1..=11));
+    let mut conn = db.conn().unwrap();
     conn.execute_batch("
         INSERT INTO managed_scopes(id,path,global_entry_id,enabled,created_at,updated_at)
             SELECT 'scope','C:/Global',id,0,1,1 FROM global_entries WHERE size=1;
@@ -126,9 +143,57 @@ fn ready_publication_preserves_all_business_references_and_recovery_rows() {
         )
         .unwrap()
         .unwrap();
+    let first = scalar(&conn, "SELECT rowid FROM global_entries WHERE size=12");
+    let checks = std::cell::Cell::new(0);
     assert!(db
-        .finish_global_index_operation(&owner, INDEX_STATUS_READY, None, None, Some(20), false)
+        .finish_global_index_operation_with_cancel(
+            &owner,
+            INDEX_STATUS_READY,
+            None,
+            (None, Some(20)),
+            false,
+            &|| {
+                checks.set(checks.get() + 1);
+                // Simulate a descheduled worker after the timer starts.
+                if force_yield && checks.get() == 2 {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                false
+            },
+        )
         .unwrap());
+    assert_eq!(
+        scalar(&conn, "SELECT COUNT(*) FROM global_entries WHERE size=12"),
+        0
+    );
+    let position = || {
+        db.stale_index_scan_positions
+            .lock()
+            .unwrap()
+            .get(&owner.volume_id)
+            .copied()
+    };
+    if force_yield {
+        assert_eq!(position(), Some(first));
+        assert_eq!(
+            scalar(&conn, "SELECT COUNT(*) FROM global_entries WHERE size=11"),
+            1
+        );
+    }
+    // The production 20 ms budget can split this tiny fixture. Follow only
+    // committed, strictly advancing hints, at most one pass per remaining row.
+    let mut previous = 0;
+    for _ in 0..11 {
+        let Some(next) = position() else { break };
+        assert!(next > previous);
+        previous = next;
+        assert_eq!(
+            scalar(&conn, "SELECT COUNT(*) FROM global_entries WHERE size<=10"),
+            11
+        );
+        db.maintain_index_storage(&mut conn, &owner);
+    }
+    assert_eq!(position(), None);
     assert_eq!(
         scalar(&conn, "SELECT COUNT(*) FROM global_entries WHERE size<=10"),
         11

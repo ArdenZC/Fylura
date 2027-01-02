@@ -336,6 +336,18 @@ fn stale_assessment_checks_fresh_readiness_and_keeps_plan() {
 }
 #[test]
 fn schema36_migration_preserves_populated35_and_constraints() {
+    // Checking out a connection can start a min_idle opener on another
+    // thread. Join the pool's initialization before dropping either Database
+    // so no late opener can race the reopen or Windows fixture removal.
+    let verify_pool = |db: &Database| {
+        db.for_each_test_connection(|conn| {
+            assert!(conn.is_autocommit());
+            let version: i32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+            assert_eq!(version, crate::db::SUPPORTED_SCHEMA_VERSION);
+            Ok(())
+        })
+        .expect("all pool connections must see the upgraded database");
+    };
     let db_path = crate::path_filter::managed_test_temp_dir()
         .join(format!("old35-{}.sqlite3", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
@@ -373,6 +385,7 @@ fn schema36_migration_preserves_populated35_and_constraints() {
     let tables:i64=conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('automation_intents','automation_runs')",[],|r|r.get(0)).unwrap();
     assert_eq!(tables, 2);
     drop(conn);
+    verify_pool(&migrated);
     drop(migrated);
     drop(old);
     let reopened = Database::open(&db_path).unwrap();
@@ -402,6 +415,7 @@ fn schema36_migration_preserves_populated35_and_constraints() {
             i.revision
         );
     }
+    verify_pool(&reopened);
     drop(reopened);
     // The pool can still be closing its last handle on Windows. Limit the
     // retry to fixture teardown and require the same file to be removed.

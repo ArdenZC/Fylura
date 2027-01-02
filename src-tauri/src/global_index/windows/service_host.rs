@@ -424,9 +424,11 @@ impl ServiceRuntime {
         if snapshot.id != source_id {
             return Err("index_service_source_id_mismatch".to_string());
         }
-        if snapshot.platform == "windows"
-            && (snapshot.scope_authorization_state != SCOPE_AUTHORIZATION_AUTHORIZED
-                || !snapshot.enabled)
+        // This host discovers only Windows volumes. Apply its admission
+        // policy before discovery, independent of the snapshot's platform.
+        if snapshot.platform != "windows"
+            || snapshot.scope_authorization_state != SCOPE_AUTHORIZATION_AUTHORIZED
+            || !snapshot.enabled
         {
             return Err("index_service_source_authorization_required".to_string());
         }
@@ -1495,6 +1497,36 @@ mod tests {
             runtime.provider.status().expect("direct provider status"),
             "windows_mft_usn"
         );
+    }
+
+    #[test]
+    fn service_host_rejects_wrong_platform_or_disabled_source_before_discovery() {
+        let calls = ProviderCalls::default();
+        let runtime = ServiceRuntime::with_provider(Box::new(CountingProvider(calls.clone())));
+        for (platform, enabled) in [("macos", true), ("macos", false), ("windows", false)] {
+            let mut source = authorized_test_source();
+            source.platform = platform.into();
+            source.enabled = enabled;
+            let request = IndexServiceRequest::new(
+                IndexServiceCommand::StartInitialIndex {
+                    source_id: source.id.clone(),
+                },
+                Some(source),
+            );
+            super::super::service::validate_request(&request)
+                .expect("request reaches runtime authorization");
+            let mut connection = CapturedResponseConnection::default();
+            runtime.handle_request(request, &mut connection).unwrap();
+            let response = connection.0.unwrap();
+            assert!(!response.ok);
+            assert_eq!(
+                response.message.as_deref(),
+                Some("index_service_source_authorization_required")
+            );
+            assert_eq!(calls.discoveries.load(Ordering::SeqCst), 0);
+            assert_eq!(calls.initial_indices.load(Ordering::SeqCst), 0);
+            assert!(!runtime.busy.load(Ordering::Acquire));
+        }
     }
 
     #[test]

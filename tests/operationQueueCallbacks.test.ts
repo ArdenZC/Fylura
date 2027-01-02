@@ -795,16 +795,16 @@ describe("operation queue store callbacks", () => {
     expect(useFileLibrarySelectionStore.getState()).toMatchObject({ focusedId: oldPath, anchorIndex: -1 });
   });
 
-  it("reacquires a stale manual Move and requires new selection/confirmation without falling back to suggestions", async () => {
+  it.each(["F:/chosen", "/data/a\\b", "/data/trailing\\"])("reacquires a stale manual Move to %s and requires new selection/confirmation without falling back to suggestions", async (directory) => {
     const operation: OperationPreview = { ...preview("op-manual-move-owned", false, "owned-file"),
-      operation_type: "move", old_name: "owned.txt", new_name: "owned.txt", target_path: "F:/chosen/owned.txt", editable_new_name: false };
+      operation_type: "move", old_name: "owned.txt", new_name: "owned.txt", target_path: directory + "/owned.txt", editable_new_name: false };
     const blocked = { ...operation, is_executable: false, blocking_reason: "manual_file_target_exists", operationFingerprint: "new-conflict-fingerprint" };
     apiMocks.executeMoves.mockRejectedValueOnce(new Error("operation_preview_stale"));
     apiMocks.getManualMoveOperationPreview.mockResolvedValueOnce(blocked);
     useOperationQueueStore.setState({ previews: [operation], displayPreviews: [operation], previewScope: { kind: "all" }, selectedOperationIds: new Set([operation.id]) });
     await useOperationQueueStore.getState().executeSelected(true);
     expect(apiMocks.executeMoves).toHaveBeenCalledOnce();
-    expect(apiMocks.getManualMoveOperationPreview).toHaveBeenCalledWith(operation.fileId, "F:/chosen", "owned.txt");
+    expect(apiMocks.getManualMoveOperationPreview).toHaveBeenCalledWith(operation.fileId, directory, "owned.txt");
     expect(apiMocks.getOperationPreviewsForScope).not.toHaveBeenCalled();
     expect(apiMocks.getManualRenameOperationPreview).not.toHaveBeenCalled();
     expect(useOperationQueueStore.getState().previews).toEqual([blocked]);

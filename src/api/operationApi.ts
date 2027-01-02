@@ -15,14 +15,17 @@ import type {
   RestoreMovesResult
 } from "../types/domain";
 import { rejectUnavailableFileMutation } from "../utils/fileMutationCapability";
+import { isPosixAbsolutePath } from "../utils/viewHelpers";
 import type { OperationProgressPayload } from "./types";
 
 /** A backend-published target supplies a destination intent, never an executable path. */
 export function manualMoveDestinationDirectory(operation: Pick<OperationPreview, "target_path">): string {
-  const path = operation.target_path.replace(/\\/g, "/");
+  const target = operation.target_path;
+  const path = isPosixAbsolutePath(target) ? target : target.replace(/\\/g, "/");
   const slash = path.lastIndexOf("/");
   if (slash < 0) throw new Error("operation_preview_stale");
-  return path.slice(0, slash === 0 || (slash === 2 && path[1] === ":") ? slash + 1 : slash);
+  const parent = path.slice(0, slash);
+  return slash === 0 || /^(?:\/\/\?\/)?[a-z]:$/i.test(parent) ? parent + "/" : parent;
 }
 
 export const operationApi = {

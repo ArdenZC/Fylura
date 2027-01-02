@@ -381,6 +381,68 @@ fn exact_coverage_publishes_only_unique_returned_candidates() {
 }
 
 #[test]
+fn cleanup_ai_empty_answers_do_not_publish_detector_fallbacks_as_assessments() {
+    let fixture = new_cleanup_ai_fixture();
+    let run = complete_cleanup_analysis_run(fixture.db(), &fixture.source_root);
+    let candidates = active_cleanup_candidates(fixture.db(), &run.id);
+    let ids = candidates.iter().map(|c| &c.id).collect::<Vec<_>>();
+    let response = serde_json::json!({
+        "analyses": [
+            {"candidateId": ids[0]},
+            {"candidateId": ids[1], "tier": null, "category": null, "suggestedAction": null,
+             "confidence": null, "reason": null, "riskNote": null, "trashAllowed": null,
+             "selectedByDefault": null},
+            {"candidateId": ids[2], "reason": "Check the installer version."}
+        ]
+    });
+    let provider = StaticCleanupProvider::new(vec![response.to_string()]);
+    let published = analyze_fixture_candidates(fixture.db(), &run, &candidates, &provider).unwrap();
+    assert_eq!(provider.calls.load(Ordering::Relaxed), 1);
+    assert_eq!(published.len(), 1);
+    assert_eq!(&published[0].id, ids[2]);
+    let evidence = &published[0].evidence_summary["aiAssessment"];
+    assert_eq!(evidence["coverage"]["returnedCount"], 1);
+    assert_eq!(evidence["coverage"]["omittedCount"], 2);
+    assert_eq!(
+        evidence["assessment"]["reason"],
+        "Check the installer version."
+    );
+    assert!(has_current_ai_assessment(fixture.db(), ids[2]));
+    for id in &ids[..2] {
+        assert!(!has_current_ai_assessment(fixture.db(), id));
+        assert!(fixture
+            .db()
+            .list_analysis_finding_evidence(id)
+            .unwrap()
+            .iter()
+            .all(|row| row.evidence_kind != "ai_assessment"));
+    }
+}
+
+#[test]
+fn cleanup_ai_empty_answers_preserve_duplicate_detection_and_sparse_advice() {
+    let outputs = parse_ai_cleanup_analysis_response(
+        r#"[
+            {"candidateId":"a","reason":" ","tier":"unknown","suggestedAction":"bad","confidence":0.9},
+            {"candidateId":"b"},
+            {"candidateId":"b","tier":"Review"},
+            {"candidateId":"c","riskNote":"Review dependencies."},
+            {"candidateId":"d","trashAllowed":false},
+            {"candidateId":"e","tier":"Caution"}
+        ]"#,
+    )
+    .unwrap();
+    let ids = ["a", "b", "c", "d", "e"].map(String::from);
+    let coverage = cleanup_ai_coverage(&ids, outputs).unwrap();
+    assert_eq!(coverage.counts.omitted, 1);
+    assert_eq!(coverage.counts.duplicated, 1);
+    assert_eq!(coverage.counts.returned, 3);
+    for id in ["c", "d", "e"] {
+        assert!(coverage.unique_outputs.contains_key(id));
+    }
+}
+
+#[test]
 fn reordered_provider_response_is_bound_by_exact_candidate_id() {
     let fixture = new_cleanup_ai_fixture();
     let run = complete_cleanup_analysis_run(fixture.db(), &fixture.source_root);

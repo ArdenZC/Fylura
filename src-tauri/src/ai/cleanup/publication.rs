@@ -523,11 +523,13 @@ pub(super) fn cleanup_ai_coverage(
     }
     for id in requested_ids {
         match outputs_by_id.remove(id).unwrap_or_default().as_slice() {
-            [output] => {
+            // Count duplicates before dropping empty answers, so a second
+            // response cannot make an ambiguous candidate look unique.
+            [output] if output.has_assessment() => {
                 coverage.counts.returned += 1;
                 coverage.unique_outputs.insert(id.clone(), output.clone());
             }
-            [] => coverage.counts.omitted += 1,
+            [] | [_] => coverage.counts.omitted += 1,
             _ => coverage.counts.duplicated += 1,
         }
     }

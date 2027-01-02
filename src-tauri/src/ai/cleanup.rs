@@ -62,6 +62,25 @@ pub struct AICleanupAnalysisOutput {
     pub selected_by_default: Option<bool>,
 }
 
+impl AICleanupAnalysisOutput {
+    fn has_assessment(&self) -> bool {
+        // A confidence score alone has no assessment to qualify. Keep sparse
+        // advice, including explicit false flags, before detector fallbacks.
+        self.tier.as_deref().and_then(parse_cleanup_tier).is_some()
+            || self
+                .suggested_action
+                .as_deref()
+                .and_then(parse_cleanup_action)
+                .is_some()
+            || self.trash_allowed.is_some()
+            || self.selected_by_default.is_some()
+            || [&self.category, &self.reason, &self.risk_note]
+                .into_iter()
+                .flatten()
+                .any(|text| !text.trim().is_empty())
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct AICleanupAnalysisResponse {

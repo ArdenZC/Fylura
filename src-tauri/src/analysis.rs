@@ -1575,7 +1575,12 @@ fn approved_path_identity_matches(finding: &AnalysisFindingDto) -> bool {
         .unwrap_or(size);
     let size_matches = metadata.is_dir() || metadata.len() == logical_size;
     let mut current = candidate_identity(path, size, Some(&metadata));
-    if metadata.is_dir() && finding.action_kind == "safe_trash_candidate" {
+    // AI can downgrade a previously eligible directory to reveal-only.
+    // Its original descendant proof remains part of the source identity.
+    if metadata.is_dir()
+        && (finding.action_kind == "safe_trash_candidate"
+            || finding.identity_snapshot.get("subtree").is_some())
+    {
         let Some(proof) = storage_analyzer::cleanup_proof::directory_proof(Path::new(path)) else {
             return false;
         };

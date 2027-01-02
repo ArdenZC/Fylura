@@ -1394,9 +1394,9 @@ pub(crate) fn authorize_cleanup_candidate(
     }
     // Saved Safe flags and acknowledged Review decisions are not evidence that
     // an ambiguously named directory contains regenerable output.
-    if generated_output_requires_review(Path::new(&candidate.path)) {
+    if cleanup_name_requires_review(Path::new(&candidate.path)) {
         return Err(format!(
-            "Generated output name has no independent cleanup safety evidence: {}",
+            "Candidate name has no independent cleanup safety evidence: {}",
             finding.id
         ));
     }
@@ -1487,7 +1487,7 @@ pub(crate) fn storage_candidate_from_analysis_finding(
         .get("trashAllowed")
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(finding.executable);
-    let needs_review = generated_output_requires_review(path_ref);
+    let needs_review = cleanup_name_requires_review(path_ref);
     let mut candidate = StorageCandidate {
         id: finding.id.clone(),
         path,
@@ -3260,7 +3260,7 @@ pub fn cleanup_preview_items_for_candidates(
             candidate.tier == CleanupTier::Safe
                 && candidate.trash_allowed
                 && candidate.suggested_action == CleanupActionKind::MoveToTrash
-                && !generated_output_requires_review(Path::new(&candidate.path))
+                && !cleanup_name_requires_review(Path::new(&candidate.path))
                 && !is_forbidden_storage_path(Path::new(&candidate.path), &[])
         })
         .map(cleanup_preview_item)
@@ -3298,7 +3298,7 @@ fn cleanup_candidate_can_enter_operation_preview(
     candidate.tier == CleanupTier::Safe
         && candidate.trash_allowed
         && candidate.suggested_action == CleanupActionKind::MoveToTrash
-        && !generated_output_requires_review(path)
+        && !cleanup_name_requires_review(path)
         && path.exists()
         && !is_cleanup_execution_forbidden(path, app_data_dir)
 }
@@ -4459,7 +4459,9 @@ fn classify_candidate_with_temp_text(
                     .to_string(),
             ),
         )
-    } else if is_installer_residue(&lower, &extension) {
+    } else if is_download_installer_name(path)
+        && fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
+    {
         (
             CleanupTier::Safe,
             "Installer residue".to_string(),
@@ -5305,8 +5307,9 @@ fn is_dependency_or_cache_basename(name: &str) -> bool {
 
 // A saved Safe flag, folder name or AI suggestion cannot establish that
 // user content is reproducible. Recheck on projection, preview and execution.
-fn generated_output_requires_review(path: &Path) -> bool {
-    if !is_generated_dir_name(path) {
+fn cleanup_name_requires_review(path: &Path) -> bool {
+    // Older scans also classified directories by installer suffix alone.
+    if !is_generated_dir_name(path) && !is_download_installer_name(path) {
         return false;
     }
     if is_current_user_temp_path(path) {
@@ -5335,8 +5338,11 @@ fn is_package_cache_path(lower: &str) -> bool {
         || lower.contains("/.m2/repository/")
 }
 
-fn is_installer_residue(lower: &str, extension: &str) -> bool {
-    is_downloads_path(lower) && matches!(extension, "msi" | "dmg" | "pkg")
+fn is_download_installer_name(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "msi" | "dmg" | "pkg"))
+        && is_downloads_path(&normalize_path(path).to_ascii_lowercase())
 }
 
 fn is_downloads_path(lower: &str) -> bool {
@@ -6371,7 +6377,7 @@ mod analysis_cleanup_contract_tests {
             .unwrap()
             .set_times(fs::FileTimes::new().set_modified(old))
             .unwrap();
-        assert!(!generated_output_requires_review(&path));
+        assert!(!cleanup_name_requires_review(&path));
         assert!(!is_cleanup_execution_forbidden(&path, None));
         fs::remove_dir_all(root).unwrap();
 
@@ -6384,8 +6390,81 @@ mod analysis_cleanup_contract_tests {
             assert_eq!(candidate.tier, CleanupTier::Safe, "{path}");
             assert!(candidate.trash_allowed);
             assert!(candidate.selected_by_default);
-            assert!(!generated_output_requires_review(Path::new(path)));
+            assert!(!cleanup_name_requires_review(Path::new(path)));
         }
+    }
+
+    #[test]
+    fn cleanup_installer_suffix_requires_a_regular_file_even_for_legacy_findings() {
+        let root = std::env::current_dir()
+            .unwrap()
+            .join(".tmp-tests")
+            .join(new_job_id("installer-directory"));
+        let downloads = root.join("Downloads");
+        let folder = downloads.join("personal.MSI");
+        let installer = downloads.join("setup.msi");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("notes.txt"), b"1234567890").unwrap();
+        fs::write(&installer, b"installer").unwrap();
+        let scan = analyze_storage_roots(vec![downloads], vec![]).unwrap();
+        assert!(!scan
+            .candidates
+            .iter()
+            .any(|candidate| { Path::new(&candidate.path) == folder && candidate.trash_allowed }));
+        assert!(scan.candidates.iter().any(|candidate| {
+            Path::new(&candidate.path) == installer && candidate.trash_allowed
+        }));
+
+        let db = Database::open(root.join("analysis.sqlite3")).unwrap();
+        let finding = durable_cleanup_finding(&db, &folder, "safe", true);
+        assert!(crate::analysis::finding_identity_matches(&db, &finding));
+        let projected = storage_candidate_from_analysis_finding(&finding).unwrap();
+        assert_eq!(projected.tier, CleanupTier::Review);
+        assert_eq!(projected.suggested_action, CleanupActionKind::Reveal);
+        assert!(!projected.trash_allowed && !projected.selected_by_default);
+        let selection = [CleanupFindingSelection {
+            finding_id: finding.id,
+            expected_revision: finding.revision,
+            review_confirmation: None,
+        }];
+        let preview =
+            preview_analysis_cleanup_selections(&db, &finding.run_id, &selection, None).unwrap();
+        assert_eq!(preview.previews[0].is_executable, Some(false));
+        assert!(
+            execute_analysis_cleanup_selections(&db, &finding.run_id, &selection, None)
+                .unwrap_err()
+                .contains("no independent cleanup safety evidence")
+        );
+        assert!(db.list_cleanup_trash_batches().unwrap().is_empty());
+        assert_eq!(fs::read(folder.join("notes.txt")).unwrap(), b"1234567890");
+        drop(db);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cleanup_directory_downgraded_to_reveal_keeps_its_subtree_identity() {
+        let root = std::env::current_dir()
+            .unwrap()
+            .join(".tmp-tests")
+            .join(new_job_id("reveal-directory"));
+        let folder = root.join(".cargo/registry/cache");
+        fs::create_dir_all(&folder).unwrap();
+        let leaf = folder.join("notes.txt");
+        fs::write(&leaf, b"1234567890").unwrap();
+        let db = Database::open(root.join("analysis.sqlite3")).unwrap();
+        let mut finding = durable_cleanup_finding(&db, &folder, "safe", true);
+        assert!(crate::analysis::finding_identity_matches(&db, &finding));
+        // Publication changes the action and tier but preserves the snapshot.
+        finding.tier = "review".into();
+        finding.action_kind = "reveal".into();
+        finding.executable = false;
+        assert!(crate::analysis::finding_identity_matches(&db, &finding));
+        let mut candidate = storage_candidate_from_analysis_finding(&finding).unwrap();
+        assert!(authorize_cleanup_candidate(&finding, &mut candidate, None).is_err());
+        fs::write(leaf, b"changed descendant").unwrap();
+        assert!(!crate::analysis::finding_identity_matches(&db, &finding));
+        drop(db);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

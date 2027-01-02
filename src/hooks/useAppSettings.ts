@@ -8,7 +8,9 @@ import type {
   VersionedAppSettings
 } from "../types/domain";
 import { DEFAULT_SEARCH_HOTKEY } from "../utils/hotkeys";
-import { readableError } from "../utils/viewHelpers";
+import { normalizeScanRootPath, readableError, scanRootComparisonKey as settingsRootKey } from "../utils/viewHelpers";
+
+export { normalizeScanRootPath, settingsRootKey };
 
 const defaultFormatSettingsError = (error: unknown) => readableError(error);
 
@@ -275,24 +277,6 @@ function enabledRootPaths(roots: Array<ScanRootSetting | SearchRootSetting>): st
     .map((root) => root.path.trim());
 }
 
-// Keep the selected path distinct from its display/comparison key. In
-// particular C: is relative and //server/share must retain both separators.
-export function normalizeScanRootPath(path: string) {
-  const raw = path.trim();
-  if (/^(?:\\\\|\/\/)[?.][\\/]/.test(raw)) return raw;
-  const normalized = /^\/(?!\/)/.test(raw) ? raw : raw.replaceAll("\\", "/");
-  if (/^[a-z]:\/+$/i.test(normalized)) return normalized.slice(0, 3);
-  return normalized.replace(/\/+$/, "") || normalized;
-}
-
-// Only for settings rows and status labels. File access still uses backend proof.
-export function settingsRootKey(path: string) {
-  const normalized = normalizeScanRootPath(path);
-  return /^(?:[a-z]:\/|\/\/)/i.test(normalized)
-    ? normalized.replace(/[A-Z]/g, (ch) => ch.toLowerCase())
-    : normalized;
-}
-
 function sameScanRootPath(left: string, right: string) {
   return settingsRootKey(left) === settingsRootKey(right);
 }
@@ -425,7 +409,9 @@ export function useAppSettings({
       const previousOptimisticSettings = latestSettingsRef.current;
       const nextSettings = mergeAppSettings(previousOptimisticSettings, partial);
 
-      if (!hotkey) {
+      // Files reads the delete destination from this projection. Do not apply
+      // edits to fallback defaults while the persisted baseline is unknown.
+      if (!hotkey && settingsLoadedRef.current && !settingsLoadFailedRef.current) {
         latestSettingsRef.current = nextSettings;
         setSettings(nextSettings);
       }
@@ -452,7 +438,12 @@ export function useAppSettings({
           }
         }
         if (settingsLoadFailedRef.current || !settingsLoadedRef.current) {
-          throw new Error("settings_load_required");
+          if (mountedRef.current && requestId === saveRequestIdRef.current) {
+            latestSettingsRef.current = persistedSettingsRef.current;
+            setSettings(persistedSettingsRef.current);
+            onErrorRef.current(formatSaveErrorRef.current(new Error("settings_load_required")));
+          }
+          return { settings: persistedSettingsRef.current, persisted: false };
         }
         // The native registration and any compensating action must occupy
         // the same queue slot as the revision-checked settings write.

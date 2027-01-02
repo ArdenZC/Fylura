@@ -94,6 +94,46 @@ describe("useAppSettings load and save epochs", () => {
     expect(read().persistedSettings.searchHotkey).toBe("Alt+N");
   });
 
+  it("rejects a settings change after initial load failure without switching the delete destination", async () => {
+    settingsMocks.getSettings.mockRejectedValue(new Error("load_failed"));
+    root = createRoot(document.createElement("div"));
+    await act(async () => {
+      root?.render(createElement(SettingsHarness, { onState: (state) => { latest = state; } }));
+    });
+    expect(settingsMocks.onError).toHaveBeenCalledWith("en load failed");
+    await act(async () => {
+      await expect(latest!.updateSettingsWithResult({ deleteDestination: "system_trash" }))
+        .resolves.toEqual({ settings: DEFAULT_APP_SETTINGS, persisted: false });
+    });
+    expect(settingsMocks.saveSettings).not.toHaveBeenCalled();
+    expect(latest!.settings.deleteDestination).toBe("fylura_trash");
+    expect(latest!.persistedSettings.deleteDestination).toBe("fylura_trash");
+  });
+
+  it("does not expose a queued delete destination while the first settings read is unresolved or failed", async () => {
+    const gate = deferred<void>();
+    settingsMocks.getSettings.mockImplementation(async () => {
+      await gate.promise;
+      throw new Error("load_failed");
+    });
+    root = createRoot(document.createElement("div"));
+    await act(async () => {
+      root?.render(createElement(SettingsHarness, { onState: (state) => { latest = state; } }));
+    });
+    let saving!: ReturnType<NonNullable<typeof latest>["updateSettings"]>;
+    act(() => {
+      saving = latest!.updateSettings({ deleteDestination: "system_trash" });
+    });
+    const whileLoading = latest!.settings.deleteDestination;
+    await act(async () => {
+      gate.resolve();
+      await expect(saving).resolves.toEqual(DEFAULT_APP_SETTINGS);
+    });
+    expect(whileLoading).toBe("fylura_trash");
+    expect(latest!.settings.deleteDestination).toBe("fylura_trash");
+    expect(settingsMocks.saveSettings).not.toHaveBeenCalled();
+  });
+
   it("does not let a delayed initial load overwrite a user intent", async () => {
     const loaded = deferred<ReturnType<typeof versionedSettings>>();
     settingsMocks.getSettings.mockReturnValue(loaded.promise);

@@ -1868,6 +1868,7 @@ export interface ContentSample {
 export interface ContentPreview {
   version: number;
   requestId: string;
+  providerDestination?: AIProviderMode | null;
   scopeHealth: { scope: FileLibraryScopeV2; health: LibraryScopeHealth; rootIds: string[]; policyRevisions: ContentPolicyRevisionRequest[] };
   exactCount: number;
   deferredCount: number | null;

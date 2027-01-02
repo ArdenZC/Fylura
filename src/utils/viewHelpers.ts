@@ -237,6 +237,25 @@ export function isPosixAbsolutePath(value: string): boolean {
   return value.startsWith("/") && !value.startsWith("//");
 }
 
+// Keep the selected path distinct from its display/comparison key. In
+// particular C: is relative and //server/share must retain both separators.
+export function normalizeScanRootPath(path: string) {
+  const raw = path.trim();
+  if (/^(?:\\\\|\/\/)[?.][\\/]/.test(raw)) return raw;
+  const normalized = /^\/(?!\/)/.test(raw) ? raw : raw.replaceAll("\\", "/");
+  if (/^[a-z]:\/+$/i.test(normalized)) return normalized.slice(0, 3);
+  return normalized.replace(/\/+$/, "") || normalized;
+}
+
+// Match scan root IDs with the same component and ASCII case rules as scan.rs.
+// File access still requires backend proof.
+export function scanRootComparisonKey(path: string) {
+  const normalized = normalizeScanRootPath(path);
+  return /^(?:[a-z]:\/|\/\/)/i.test(normalized)
+    ? normalized.replace(/[A-Z]/g, (ch) => ch.toLowerCase())
+    : normalized;
+}
+
 export function normalizePathLike(value: string): string {
   if (isPosixAbsolutePath(value)) return value.replace(/\/+$/, "") || "/";
   const path = value.replace(/\\/g, "/");

@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { tauriApi } from "../src/api/tauriApi";
 import { makeTranslator } from "../src/i18n";
-import type { ContentScopePolicy, FileLibraryDetail } from "../src/types/domain";
+import type { AIProductFeatureReadiness, AIProviderMode, ContentPreview, ContentScopePolicy, FileLibraryDetail } from "../src/types/domain";
 import { resetModalInfrastructureForTests } from "../src/components/modal/ModalPortal";
 import { ContentSearchPanel } from "../src/views/fileLibrary/library/ContentSearchPanel";
 import { ContentUnderstandingSheet, type ContentRefreshResult } from "../src/views/fileLibrary/library/ContentUnderstandingSheet";
@@ -138,7 +138,7 @@ function contentRunItemsPage(runId: string, items: unknown[], nextCursor: number
   return { runId, items, nextCursor, hasMore } as any;
 }
 
-function contentPreview() {
+function contentPreview(overrides: Partial<ContentPreview> = {}): ContentPreview {
   return {
     version: 1,
     requestId: "content-preview",
@@ -168,8 +168,29 @@ function contentPreview() {
     libraryRevision: 7,
     policyFingerprint: "policy",
     previewFingerprint: "preview",
-    requiresConfirmation: true
-  } as never;
+    requiresConfirmation: true,
+    ...overrides
+  };
+}
+
+function ollamaReadiness(providerMode: AIProviderMode): AIProductFeatureReadiness {
+  const provider: AIProductFeatureReadiness["provider"] = {
+    state: "ready", reason: "provider_configuration_ready", providerMode, providerKind: "ollama",
+    providerPreset: "ollama", model: "llama3.2", credentialRequired: false, credentialConfigured: false,
+    settingsRevision: "r1", bindingFingerprint: "binding"
+  };
+  return {
+    provider, managedScopes: [],
+    cleanup: {
+      provider, state: "disabled", reason: "cleanup_ai_disabled", cleanupAiEnabled: false,
+      localAiAllowed: false, cloudAiAllowed: false, bindingFingerprint: "cleanup",
+      disclosure: {
+        providerPayloadIncludesFileName: true, providerPayloadIncludesParentPath: false,
+        providerPayloadIncludesFullPath: false, providerPayloadIncludesFileContent: false,
+        providerContentIsBounded: false
+      }
+    }
+  };
 }
 
 async function flush(count = 3) {
@@ -207,6 +228,7 @@ function Harness() {
 
 describe("Content Understanding independent review behavior", () => {
   beforeEach(() => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     document.body.innerHTML = '<div id="test-root"></div>';
     container = document.getElementById("test-root") as HTMLDivElement;
     root = createRoot(container);
@@ -217,6 +239,7 @@ describe("Content Understanding independent review behavior", () => {
 
   afterEach(() => {
     act(() => root.unmount());
+    vi.unstubAllGlobals();
     resetModalInfrastructureForTests();
     vi.restoreAllMocks();
     vi.useRealTimers();
@@ -477,6 +500,101 @@ describe("Content Understanding independent review behavior", () => {
     await act(async () => check("允许云端理解").click());
     expect(check("日志文件").disabled).toBe(true);
     expect(check("源码（").disabled).toBe(true);
+  });
+
+  it.each(["local", "cloud"] as const)("confirms only the disclosed %s Ollama destination", async (destination) => {
+    const cloudAllowed = destination === "cloud";
+    vi.mocked(tauriApi.getContentScopePolicy).mockResolvedValue({ ...policy, extractorFamilies: ["txt"], cloudAllowed });
+    vi.spyOn(tauriApi, "getAIFeatureReadiness").mockResolvedValue(ollamaReadiness(destination));
+    const preview = vi.spyOn(tauriApi, "previewContent").mockResolvedValue(contentPreview({
+      providerDestination: destination, cloudAllowed
+    }));
+    const start = vi.spyOn(tauriApi, "startContentRun").mockRejectedValue(new Error("content_preview_confirmation_or_revision_required"));
+    const save = vi.spyOn(tauriApi, "setContentScopePolicy");
+    await act(async () => root.render(createElement(Harness)));
+    await flush();
+    const button = findButton(t("contentProviderUnderstanding"));
+    expect(button.disabled).toBe(false);
+    await act(async () => button.click());
+    expect(preview).toHaveBeenCalledWith(expect.objectContaining({
+      mode: "understand", providerMode: "existing_interactive_provider", selectionFileIds: ["file-content"]
+    }));
+    expect(start).not.toHaveBeenCalled();
+    expect(document.getElementById("content-review-title")?.textContent).toContain(cloudAllowed ? "云端" : "本地模型");
+    expect(document.body.textContent).toContain(t(cloudAllowed ? "contentProviderDisclosure" : "contentModelDisclosure"));
+    await act(async () => findButton(t("contentConfirmStart")).click());
+    expect(start).toHaveBeenCalledExactlyOnceWith({ ...preview.mock.calls[0][0], previewFingerprint: "preview", confirmed: true });
+    expect(save).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain(t("contentRevisionChanged"));
+    expect(document.getElementById("content-review-title")).toBeNull();
+  });
+
+  it("keeps external Ollama blocked when only local processing is authorized", async () => {
+    vi.mocked(tauriApi.getContentScopePolicy).mockResolvedValue({ ...policy, extractorFamilies: ["txt"] });
+    vi.spyOn(tauriApi, "getAIFeatureReadiness").mockResolvedValue(ollamaReadiness("cloud"));
+    const preview = vi.spyOn(tauriApi, "previewContent");
+    await act(async () => root.render(createElement(Harness)));
+    await flush();
+    expect(findButton(t("contentPreviewLocal")).disabled).toBe(false);
+    expect(findButton(t("contentProviderUnderstanding")).disabled).toBe(true);
+    expect(preview).not.toHaveBeenCalled();
+  });
+
+  it.each(["disabled", "unavailable"])("keeps local extraction available while provider readiness is %s", async state => {
+    vi.mocked(tauriApi.getContentScopePolicy).mockResolvedValue({ ...policy, extractorFamilies: ["txt"], cloudAllowed: true });
+    const readiness = vi.spyOn(tauriApi, "getAIFeatureReadiness");
+    const disabled = ollamaReadiness("local");
+    disabled.provider.state = "disabled";
+    if (state === "disabled") readiness.mockResolvedValue(disabled);
+    else readiness.mockRejectedValue(new Error("provider_settings_unavailable"));
+    await act(async () => root.render(createElement(Harness)));
+    await flush();
+    expect(findButton(t("contentPreviewLocal")).disabled).toBe(false);
+    expect(findButton(t("contentProviderUnderstanding")).disabled).toBe(true);
+  });
+
+  it("requires the preview itself to permit a remote Ollama destination", async () => {
+    vi.mocked(tauriApi.getContentScopePolicy).mockResolvedValue({ ...policy, extractorFamilies: ["txt"], cloudAllowed: true });
+    vi.spyOn(tauriApi, "getAIFeatureReadiness").mockResolvedValue(ollamaReadiness("cloud"));
+    vi.spyOn(tauriApi, "previewContent").mockResolvedValue(contentPreview({ providerDestination: "cloud", cloudAllowed: false }));
+    await act(async () => root.render(createElement(Harness)));
+    await flush();
+    await act(async () => findButton(t("contentProviderUnderstanding")).click());
+    expect(document.getElementById("content-review-title")).toBeNull();
+    expect(document.body.textContent).toContain(t("contentProviderChanged"));
+  });
+
+  it.each([undefined, null, "cloud"] as const)("rejects a missing or conflicting server destination (%s)", async (providerDestination) => {
+    vi.mocked(tauriApi.getContentScopePolicy).mockResolvedValue({ ...policy, extractorFamilies: ["txt"], cloudAllowed: true });
+    vi.spyOn(tauriApi, "getAIFeatureReadiness").mockResolvedValue(ollamaReadiness("local"));
+    const preview = vi.spyOn(tauriApi, "previewContent").mockResolvedValue(contentPreview({ providerDestination, cloudAllowed: true }));
+    const start = vi.spyOn(tauriApi, "startContentRun");
+    await act(async () => root.render(createElement(Harness)));
+    await flush();
+    await act(async () => findButton(t("contentProviderUnderstanding")).click());
+    expect(preview).toHaveBeenCalledOnce();
+    expect(document.getElementById("content-review-title")).toBeNull();
+    expect(document.body.textContent).toContain(t("contentProviderChanged"));
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it("drops a delayed provider preview after switching to another file", async () => {
+    vi.mocked(tauriApi.getContentScopePolicy).mockResolvedValue({ ...policy, extractorFamilies: ["txt"], cloudAllowed: true });
+    vi.spyOn(tauriApi, "getAIFeatureReadiness").mockResolvedValue(ollamaReadiness("cloud"));
+    let resolve!: (preview: ContentPreview) => void;
+    const preview = vi.spyOn(tauriApi, "previewContent").mockImplementation(() => new Promise<ContentPreview>(done => { resolve = done; }));
+    const render = (id: string) => act(async () => root.render(
+      <ContentUnderstandingSheet open detail={detail({ id })} t={t} onClose={() => undefined} />
+    ));
+    await render("first");
+    await flush();
+    await act(async () => findButton(t("contentProviderUnderstanding")).click());
+    expect(preview).toHaveBeenCalledOnce();
+    await render("second");
+    await flush();
+    await act(async () => resolve(contentPreview({ providerDestination: "cloud", cloudAllowed: true })));
+    expect(document.getElementById("content-review-title")).toBeNull();
+    expect(findButton(t("contentPreviewLocal")).disabled).toBe(false);
   });
 
   it("refreshes policy after a save conflict and uses the new revision on a manual retry", async () => {

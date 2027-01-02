@@ -16,7 +16,7 @@ use serde_json::Value;
 #[cfg(feature = "native-qa")]
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Mutex, MutexGuard},
 };
 use tauri::{AppHandle, Runtime, State, WebviewWindow};
@@ -448,22 +448,34 @@ fn default_search_scope_mode() -> String {
     "all".to_string()
 }
 
+// The legacy string format is home-relative. Use the same expansion when
+// loading a preference and when looking up its stored physical grant.
+fn stored_scan_root_path(entry: &Value, home: Option<&Path>) -> Option<String> {
+    let raw = entry
+        .as_str()
+        .or_else(|| entry.get("path")?.as_str())?
+        .trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if entry.is_string() && !looks_absolute_path(raw) {
+        if let Some(home) = home {
+            return Some(normalize_scan_root_path(&home.join(raw).to_string_lossy()));
+        }
+    }
+    Some(normalize_scan_root_path(raw))
+}
+
 fn scan_roots_from_values(values: Vec<Value>, home: Option<&Path>) -> Vec<ScanRootSetting> {
     let mut roots = Vec::new();
 
     for value in values {
+        let Some(path) = stored_scan_root_path(&value, home) else {
+            continue;
+        };
         let root = match value {
-            Value::String(folder) => legacy_scan_root(&folder, home, true),
+            Value::String(folder) => legacy_scan_root(&folder, path),
             Value::Object(object) => {
-                let path = object
-                    .get("path")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .trim()
-                    .to_string();
-                if path.is_empty() {
-                    continue;
-                }
                 let label = object
                     .get("label")
                     .and_then(Value::as_str)
@@ -489,7 +501,7 @@ fn scan_roots_from_values(values: Vec<Value>, home: Option<&Path>) -> Vec<ScanRo
                     .to_string();
                 ScanRootSetting {
                     id,
-                    path: normalize_scan_root_path(&path),
+                    path,
                     label,
                     enabled,
                     created_at,
@@ -612,16 +624,9 @@ fn normalized_app_settings(settings: &AppSettings) -> AppSettings {
     next
 }
 
-fn legacy_scan_root(folder: &str, home: Option<&Path>, enabled: bool) -> ScanRootSetting {
+fn legacy_scan_root(folder: &str, path: String) -> ScanRootSetting {
     let trimmed = folder.trim();
-    let path = if looks_absolute_path(trimmed) {
-        PathBuf::from(trimmed)
-    } else {
-        home.map(|home| home.join(trimmed))
-            .unwrap_or_else(|| PathBuf::from(trimmed))
-    };
     let label = scan_root_label(trimmed);
-    let path = normalize_scan_root_path(&path.to_string_lossy());
     ScanRootSetting {
         id: if matches!(trimmed, "Desktop" | "Downloads" | "Documents") {
             format!("default-{}", trimmed.to_lowercase())
@@ -630,7 +635,7 @@ fn legacy_scan_root(folder: &str, home: Option<&Path>, enabled: bool) -> ScanRoo
         },
         path,
         label,
-        enabled,
+        enabled: true,
         created_at: DEFAULT_SCAN_ROOT_CREATED_AT.to_string(),
     }
 }
